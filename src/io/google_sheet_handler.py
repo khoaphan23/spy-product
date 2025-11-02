@@ -53,7 +53,7 @@ class GoogleSheetHandler:
         Lấy tất cả links từ cột A (bắt đầu từ dòng 2)
         
         Args:
-            skip_processed: Bỏ qua các link đã xử lý (có dấu ✓ ở cột I)
+            skip_processed: Bỏ qua các link đã xử lý (có dấu ✓ ở cột M)
         
         Returns:
             list: Danh sách các link và row index
@@ -62,11 +62,11 @@ class GoogleSheetHandler:
             # Lấy tất cả giá trị từ cột A (links)
             all_links = self.worksheet.col_values(1)
             
-            # Lấy tất cả giá trị từ cột I (status) nếu cần kiểm tra
+            # Lấy tất cả giá trị từ cột M (status) nếu cần kiểm tra
             status_col = []
             if skip_processed:
                 try:
-                    status_col = self.worksheet.col_values(9)  # Cột I
+                    status_col = self.worksheet.col_values(13)  # Cột M (13)
                 except:
                     status_col = []
             
@@ -99,58 +99,124 @@ class GoogleSheetHandler:
             logger.error(f"Lỗi khi lấy links từ Google Sheet: {str(e)}")
             return []
     
-    def update_product_info(self, row, product_data):
+    def get_links_with_missing_data(self):
+        """
+        Lấy các links còn thiếu dữ liệu
+        
+        Returns:
+            list: Danh sách các link cần cập nhật và các cột còn thiếu
+        """
+        try:
+            # Lấy tất cả dữ liệu từ sheet
+            all_data = self.worksheet.get_all_values()
+            
+            links_to_process = []
+            
+            # Bỏ qua header (dòng 1)
+            for idx, row_data in enumerate(all_data[1:], start=2):
+                # Kiểm tra có link không (cột A)
+                if not row_data or not row_data[0].strip():
+                    continue
+                
+                link = row_data[0].strip()
+                
+                # Định nghĩa các cột cần thiết (index bắt đầu từ 0)
+                # B:ID(1), C:Category(2), D:Name(3), E:Giá gốc(4), F:Giảm giá(5), 
+                # G:Giá bán(6), H:Lượt bán(7), I:Rating(8), J:Mô tả(9), 
+                # K:Ảnh(10), L:Shop info(11)
+                required_columns = {
+                    'id': 1,           # Cột B
+                    'category': 2,     # Cột C
+                    'name': 3,         # Cột D
+                    'original_price': 4,  # Cột E
+                    'discount': 5,     # Cột F
+                    'price': 6,        # Cột G
+                    'sold': 7,         # Cột H
+                    'rating': 8,       # Cột I
+                    'description': 9,  # Cột J
+                    'images': 10,      # Cột K
+                    'shop_info': 11    # Cột L
+                }
+                
+                # Kiểm tra cột nào còn thiếu
+                missing_fields = []
+                for field_name, col_idx in required_columns.items():
+                    # Kiểm tra nếu cột chưa có dữ liệu
+                    if col_idx >= len(row_data) or not row_data[col_idx].strip():
+                        missing_fields.append(field_name)
+                
+                # Nếu có cột thiếu, thêm vào danh sách
+                if missing_fields:
+                    links_to_process.append({
+                        'row': idx,
+                        'link': link,
+                        'missing_fields': missing_fields
+                    })
+                    logger.info(f"Dòng {idx} thiếu: {', '.join(missing_fields)}")
+            
+            logger.info(f"Tìm thấy {len(links_to_process)} links thiếu dữ liệu")
+            return links_to_process
+            
+        except Exception as e:
+            logger.error(f"Lỗi khi kiểm tra dữ liệu thiếu: {str(e)}")
+            return []
+    
+    def update_product_info(self, row, product_data, missing_fields=None):
         """
         Cập nhật thông tin sản phẩm vào Google Sheet
         
         Args:
             row: Số dòng cần cập nhật
             product_data: Dictionary chứa thông tin sản phẩm
+            missing_fields: List các field còn thiếu (nếu None thì update tất cả)
         """
         try:
-            # Mapping dữ liệu vào các cột
-            # A: Link, B: Id, C: Name, D: Giá bán, E: Lượt bán, 
-            # F: Sao sản phẩm, G: Mô tả, H: Link ảnh (mỗi ảnh 1 dòng)
+            # Mapping dữ liệu vào các cột:
+            # A: Link (không update)
+            # B: ID
+            # C: Category
+            # D: Name
+            # E: Giá gốc
+            # F: Giảm giá
+            # G: Giá bán thực tế
+            # H: Lượt bán
+            # I: Điểm đánh giá
+            # J: Mô tả
+            # K: Link ảnh (ngăn cách bằng ;)
+            # L: Chi tiết shop (tên; điểm đánh giá; Món bán ra; Followers)
             
-            # Lấy danh sách ảnh và nối lại bằng xuống dòng (Shift+Enter trong Google Sheet)
+            # Lấy danh sách ảnh và nối lại bằng dấu ;
             images = product_data.get('images', [])
-            images_str = '\n'.join(images) if images else ''
+            images_str = ';'.join(images) if images else ''
             
-            updates = [
-                {
-                    'range': f'B{row}',  # Id
-                    'values': [[product_data.get('id', '')]]
-                },
-                {
-                    'range': f'C{row}',  # Name
-                    'values': [[product_data.get('name', '')]]
-                },
-                {
-                    'range': f'D{row}',  # Giá bán
-                    'values': [[product_data.get('price', '')]]
-                },
-                {
-                    'range': f'E{row}',  # Lượt bán
-                    'values': [[product_data.get('sold', '')]]
-                },
-                {
-                    'range': f'F{row}',  # Sao sản phẩm
-                    'values': [[product_data.get('rating', '')]]
-                },
-                {
-                    'range': f'G{row}',  # Mô tả
-                    'values': [[product_data.get('description', '')]]
-                },
-                {
-                    'range': f'H{row}',  # Link ảnh (mỗi ảnh 1 dòng)
-                    'values': [[images_str]]
-                }
-            ]
+            # Mapping field name -> column và value
+            all_updates = {
+                'id': {'range': f'B{row}', 'values': [[product_data.get('id', '')]]},
+                'category': {'range': f'C{row}', 'values': [[product_data.get('category', '')]]},
+                'name': {'range': f'D{row}', 'values': [[product_data.get('name', '')]]},
+                'original_price': {'range': f'E{row}', 'values': [[product_data.get('original_price', '')]]},
+                'discount': {'range': f'F{row}', 'values': [[product_data.get('discount', '')]]},
+                'price': {'range': f'G{row}', 'values': [[product_data.get('price', '')]]},
+                'sold': {'range': f'H{row}', 'values': [[product_data.get('sold', '')]]},
+                'rating': {'range': f'I{row}', 'values': [[product_data.get('rating', '')]]},
+                'description': {'range': f'J{row}', 'values': [[product_data.get('description', '')]]},
+                'images': {'range': f'K{row}', 'values': [[images_str]]},
+                'shop_info': {'range': f'L{row}', 'values': [[product_data.get('shop_info', '')]]}
+            }
+            
+            # Nếu có danh sách missing_fields, chỉ update những cột đó
+            if missing_fields:
+                updates = [all_updates[field] for field in missing_fields if field in all_updates]
+                logger.info(f"Cập nhật {len(updates)} cột thiếu vào dòng {row}: {', '.join(missing_fields)}")
+            else:
+                # Update tất cả
+                updates = list(all_updates.values())
+                logger.info(f"Cập nhật toàn bộ thông tin vào dòng {row}")
             
             # Batch update để tối ưu
-            self.worksheet.batch_update(updates)
-            
-            logger.info(f"Đã cập nhật thông tin sản phẩm vào dòng {row} (bao gồm {len(images)} ảnh trong 1 ô)")
+            if updates:
+                self.worksheet.batch_update(updates)
+                logger.info(f"Đã cập nhật thành công dòng {row}")
             
         except Exception as e:
             logger.error(f"Lỗi khi cập nhật dòng {row}: {str(e)}")
@@ -165,7 +231,7 @@ class GoogleSheetHandler:
             status: Ký tự đánh dấu
         """
         try:
-            self.worksheet.update_cell(row, 9, status)  # Cột I (9) - đã chuyển từ cột R
+            self.worksheet.update_cell(row, 13, status)  # Cột M (13)
             logger.info(f"Đã đánh dấu dòng {row} là đã xử lý")
         except Exception as e:
             logger.error(f"Lỗi khi đánh dấu dòng {row}: {str(e)}")

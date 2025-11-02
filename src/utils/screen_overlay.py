@@ -1,0 +1,569 @@
+"""
+Tab Overlay - THÔNG MINH v2: Chặn HOÀN TOÀN mọi tương tác
+- Overlay LUÔN hiển thị, KHÔNG ẩn đi
+- Chỉ thay đổi topmost để không che app khác
+- Chặn TẤT CẢ click/keyboard vào Chrome window
+"""
+import logging
+import threading
+import time
+import tkinter as tk
+from tkinter import ttk
+from typing import Optional
+
+try:
+    import win32gui
+    import win32con
+    import win32process
+    HAS_WIN32 = True
+except ImportError:
+    HAS_WIN32 = False
+    logging.warning("⚠️ Cần cài: pip install pywin32")
+
+logger = logging.getLogger(__name__)
+
+
+class ScreenOverlay:
+    """
+    Overlay THÔNG MINH v2 - CHẶN HOÀN TOÀN
+    - Overlay LUÔN hiển thị, không ẩn
+    - Khi Chrome active: topmost ON → overlay phủ lên
+    - Khi app khác active: topmost OFF → không che app khác
+    """
+    
+    def __init__(self):
+        self.root = None
+        self.is_active = False
+        self.overlay_thread = None
+        self.monitor_thread = None
+        self.should_monitor = False
+        
+        self.status_label = None
+        self.progress_label = None
+        self.progress_bar = None
+        
+        self.chrome_hwnd = None
+        self.chrome_process_id = None
+        self.browser_window_rect = None
+        
+        self.is_topmost = False  # Trạng thái topmost
+        
+    def _find_chrome_window(self, driver):
+        """Tìm window handle của Chrome đang chạy"""
+        if not HAS_WIN32:
+            logger.warning("⚠️ Không có win32gui, không tìm được Chrome window")
+            return None
+        
+        if not driver:
+            logger.warning("⚠️ Không có driver, không tìm được Chrome window")
+            return None
+        
+        try:
+            current_title = driver.title
+            logger.debug(f"🔍 Đang tìm Chrome window với title: '{current_title}'")
+            
+            def find_window_by_title(hwnd, extra):
+                if win32gui.IsWindowVisible(hwnd):
+                    window_title = win32gui.GetWindowText(hwnd)
+                    class_name = win32gui.GetClassName(hwnd)
+                    
+                    if "Chrome_WidgetWin" in class_name and current_title in window_title:
+                        extra.append(hwnd)
+                return True
+            
+            windows = []
+            win32gui.EnumWindows(find_window_by_title, windows)
+            
+            if windows:
+                hwnd = windows[0]
+                _, pid = win32process.GetWindowThreadProcessId(hwnd)
+                self.chrome_process_id = pid
+                logger.info(f"✅ Tìm thấy Chrome window: {hwnd} (PID: {pid})")
+                return hwnd
+            else:
+                logger.warning(f"⚠️ Không tìm thấy Chrome window với title: '{current_title}'")
+                return None
+                
+        except Exception as e:
+            logger.error(f"❌ Lỗi tìm Chrome window: {e}")
+            return None
+    
+    def _get_window_rect(self, hwnd):
+        """Lấy vị trí và kích thước của window"""
+        if not HAS_WIN32 or not hwnd:
+            return None
+        
+        try:
+            if not win32gui.IsWindow(hwnd):
+                logger.warning("⚠️ Window không còn tồn tại")
+                return None
+            
+            rect = win32gui.GetWindowRect(hwnd)
+            return {
+                'x': rect[0],
+                'y': rect[1],
+                'width': rect[2] - rect[0],
+                'height': rect[3] - rect[1]
+            }
+        except Exception as e:
+            logger.debug(f"Lỗi lấy window rect: {e}")
+            return None
+    
+    def _is_chrome_active(self):
+        """Kiểm tra Chrome window có đang active không"""
+        if not HAS_WIN32 or not self.chrome_hwnd:
+            return False
+        
+        try:
+            if not win32gui.IsWindow(self.chrome_hwnd):
+                # Window đã đóng → dừng monitor để tránh spam warning
+                if self.should_monitor:
+                    logger.debug("Chrome window đã đóng, dừng monitor")
+                    self.should_monitor = False
+                return False
+            
+            active_hwnd = win32gui.GetForegroundWindow()
+            
+            if active_hwnd == self.chrome_hwnd:
+                return True
+            
+            try:
+                _, active_pid = win32process.GetWindowThreadProcessId(active_hwnd)
+                if active_pid == self.chrome_process_id:
+                    return True
+            except:
+                pass
+            
+            return False
+            
+        except Exception as e:
+            logger.debug(f"Lỗi check active: {e}")
+            return False
+    
+    def show(self, message="🤖 Đang scraping... Vui lòng không thao tác!", blocking=False, driver=None):
+        """
+        Hiển thị overlay THÔNG MINH
+        
+        Args:
+            message: Thông báo hiển thị
+            blocking: True = chạy trong main thread, False = chạy thread riêng
+            driver: Selenium WebDriver (BẮT BUỘC để tìm Chrome window)
+        """
+        # Kiểm tra state - nếu is_active nhưng root=None → cleanup không đúng
+        if self.is_active:
+            if self.root is None:
+                logger.warning("⚠️ Phát hiện state không đúng (is_active=True nhưng root=None), force reset...")
+                self.is_active = False
+                self.should_monitor = False
+                self.overlay_thread = None
+                self.monitor_thread = None
+            else:
+                return
+        
+        if not driver:
+            logger.error("❌ Không có driver, không thể hiện overlay!")
+            return
+        
+        try:
+            _ = driver.current_window_handle
+        except Exception as e:
+            logger.error(f"❌ Driver không khả dụng: {e}")
+            return
+        
+        # Tìm Chrome window
+        self.chrome_hwnd = self._find_chrome_window(driver)
+        
+        # Lấy vị trí Chrome window
+        if self.chrome_hwnd:
+            self.browser_window_rect = self._get_window_rect(self.chrome_hwnd)
+            logger.info(f"📍 Chrome window rect: {self.browser_window_rect}")
+        elif driver:
+            try:
+                self.browser_window_rect = {
+                    'x': driver.get_window_position()['x'],
+                    'y': driver.get_window_position()['y'],
+                    'width': driver.get_window_size()['width'],
+                    'height': driver.get_window_size()['height']
+                }
+                logger.info(f"📍 Browser window (fallback): {self.browser_window_rect}")
+            except Exception as e:
+                logger.warning(f"⚠️ Không lấy được vị trí browser: {e}")
+                self.browser_window_rect = None
+        
+        if not self.chrome_hwnd:
+            logger.warning("⚠️ KHÔNG TÌM THẤY Chrome window - Smart monitor sẽ KHÔNG hoạt động!")
+            logger.warning("⚠️ Overlay sẽ hiển thị ở chế độ fallback (không tự động ẩn/hiện)")
+        
+        logger.info(f"📺 Hiển thị SMART overlay v2")
+        
+        if blocking:
+            self._create_overlay(message)
+        else:
+            self.overlay_thread = threading.Thread(
+                target=self._create_overlay,
+                args=(message,),
+                daemon=True
+            )
+            self.overlay_thread.start()
+    
+    def _create_overlay(self, message):
+        """Tạo cửa sổ overlay THÔNG MINH v2"""
+        try:
+            self.root = tk.Tk()
+            self.root.title("Scraping in Progress")
+            
+            # Xóa border/title bar
+            self.root.overrideredirect(True)
+            
+            # ⭐ QUAN TRỌNG: Bắt đầu với topmost=True
+            self.root.attributes('-topmost', True)
+            self.is_topmost = True
+            
+            # Nếu có thông tin window rect, chỉ phủ lên đúng vị trí đó
+            if self.browser_window_rect:
+                x = self.browser_window_rect['x']
+                y = self.browser_window_rect['y']
+                width = self.browser_window_rect['width']
+                height = self.browser_window_rect['height']
+                
+                self.root.geometry(f"{width}x{height}+{x}+{y}")
+                logger.info(f"✅ Overlay phủ ĐÚNG Chrome window: {width}x{height} tại ({x}, {y})")
+            else:
+                # Fallback: toàn màn hình
+                screen_width = self.root.winfo_screenwidth()
+                screen_height = self.root.winfo_screenheight()
+                self.root.geometry(f"{screen_width}x{screen_height}+0+0")
+                logger.warning("⚠️ Không xác định được vị trí Chrome, dùng toàn màn hình")
+            
+            # Nền đen mờ
+            self.root.configure(bg='#000000')
+            self.root.attributes('-alpha', 0.90)
+            
+            # Frame chính
+            main_frame = tk.Frame(self.root, bg='#1a1a1a', bd=2, relief='raised')
+            main_frame.place(relx=0.5, rely=0.5, anchor='center', width=600, height=320)
+            
+            # Icon robot
+            icon_label = tk.Label(
+                main_frame,
+                text="🤖",
+                font=("Segoe UI Emoji", 48),
+                bg='#1a1a1a',
+                fg='#ffffff'
+            )
+            icon_label.pack(pady=15)
+            
+            # Tiêu đề
+            title_label = tk.Label(
+                main_frame,
+                text="ĐANG SCRAPING",
+                font=("Arial", 24, "bold"),
+                bg='#1a1a1a',
+                fg='#00ff00'
+            )
+            title_label.pack(pady=10)
+            
+            # Thông báo chính
+            self.status_label = tk.Label(
+                main_frame,
+                text=message,
+                font=("Arial", 13),
+                bg='#1a1a1a',
+                fg='#ffffff',
+                wraplength=550,
+                justify='center'
+            )
+            self.status_label.pack(pady=12)
+            
+            # Progress
+            self.progress_label = tk.Label(
+                main_frame,
+                text="",
+                font=("Arial", 11),
+                bg='#1a1a1a',
+                fg='#aaaaaa'
+            )
+            self.progress_label.pack(pady=5)
+            
+            # Progress bar
+            style = ttk.Style()
+            style.theme_use('default')
+            style.configure(
+                "Custom.Horizontal.TProgressbar",
+                background='#00ff00',
+                troughcolor='#333333',
+                borderwidth=0,
+                thickness=20
+            )
+            
+            self.progress_bar = ttk.Progressbar(
+                main_frame,
+                style="Custom.Horizontal.TProgressbar",
+                mode='indeterminate',
+                length=500
+            )
+            self.progress_bar.pack(pady=12)
+            self.progress_bar.start(10)
+            
+            # Hướng dẫn THÔNG MINH v2
+            instruction_label = tk.Label(
+                main_frame,
+                text="✅ Overlay CHẶN HOÀN TOÀN tab này\n"
+                     "✅ Chuyển tab/app khác → Overlay không che\n"
+                     "✅ Quay lại → Overlay lại chặn",
+                font=("Arial", 10),
+                bg='#1a1a1a',
+                fg='#00cc00',
+                justify='center'
+            )
+            instruction_label.pack(pady=8)
+            
+            # Nút đóng khẩn cấp
+            close_btn = tk.Button(
+                main_frame,
+                text="⛔ Đóng khẩn cấp (Ctrl+C)",
+                font=("Arial", 9),
+                bg='#ff0000',
+                fg='#ffffff',
+                command=self.hide,
+                relief='flat'
+            )
+            close_btn.pack(pady=5)
+            
+            # Bind phím tắt
+            self.root.bind('<Control-c>', lambda e: self.hide())
+            self.root.bind('<Escape>', lambda e: self.hide())
+            
+            # ⭐ CHẶN TẤT CẢ CLICK/INPUT vào overlay
+            def block_all_input(event):
+                """Chặn mọi input và không cho pass-through"""
+                return "break"
+            
+            # Bind tất cả event
+            self.root.bind('<Button>', block_all_input)
+            self.root.bind('<ButtonPress>', block_all_input)
+            self.root.bind('<ButtonRelease>', block_all_input)
+            self.root.bind('<Motion>', block_all_input)
+            self.root.bind('<Key>', block_all_input)
+            self.root.bind('<KeyPress>', block_all_input)
+            self.root.bind('<KeyRelease>', block_all_input)
+            
+            # Chặn cả double click
+            self.root.bind('<Double-Button>', block_all_input)
+            
+            # ⭐ Set focus vào overlay để chặn keyboard
+            self.root.focus_force()
+            
+            self.is_active = True
+            logger.info("✅ Overlay đã hiển thị (CHẶN HOÀN TOÀN)")
+            
+            # 🔥 BẮT ĐẦU SMART MONITOR v2
+            if self.chrome_hwnd and HAS_WIN32:
+                self._start_smart_monitor_v2()
+            
+            self.root.mainloop()
+            
+        except Exception as e:
+            logger.error(f"❌ Lỗi tạo overlay: {e}")
+            self.is_active = False
+    
+    def _start_smart_monitor_v2(self):
+        """
+        🔥 SMART MONITOR v2 - CHỈ thay đổi topmost
+        - Khi Chrome active: topmost ON → overlay phủ lên
+        - Khi Chrome không active: topmost OFF → không che app khác
+        - Overlay LUÔN hiển thị, KHÔNG ẩn đi
+        """
+        self.should_monitor = True
+        
+        def smart_monitor_v2():
+            logger.info("🔥 Smart monitor v2 started (NO HIDE mode)")
+            check_interval = 0.3
+            
+            while self.is_active and self.should_monitor and self.root:
+                try:
+                    chrome_is_active = self._is_chrome_active()
+                    
+                    if chrome_is_active:
+                        # Chrome active → BẬT topmost (overlay phủ lên)
+                        if not self.is_topmost:
+                            logger.info("🔒 Chrome active → Bật topmost (overlay phủ lên)")
+                            self.root.attributes('-topmost', True)
+                            self.root.lift()
+                            self.root.focus_force()  # Force focus để chặn input
+                            self.is_topmost = True
+                        
+                        # Cập nhật vị trí nếu Chrome di chuyển
+                        new_rect = self._get_window_rect(self.chrome_hwnd)
+                        if new_rect and new_rect != self.browser_window_rect:
+                            self.browser_window_rect = new_rect
+                            x = new_rect['x']
+                            y = new_rect['y']
+                            width = new_rect['width']
+                            height = new_rect['height']
+                            self.root.geometry(f"{width}x{height}+{x}+{y}")
+                            logger.debug(f"📍 Overlay di chuyển theo Chrome: ({x}, {y})")
+                    
+                    else:
+                        # Chrome KHÔNG active → TẮT topmost (không che app khác)
+                        if self.is_topmost:
+                            logger.info("✅ Chrome không active → Tắt topmost (không che app khác)")
+                            self.root.attributes('-topmost', False)
+                            self.is_topmost = False
+                    
+                    time.sleep(check_interval)
+                    
+                except Exception as e:
+                    logger.debug(f"Smart monitor v2 error: {e}")
+                    break
+            
+            logger.info("🔥 Smart monitor v2 stopped")
+        
+        self.monitor_thread = threading.Thread(target=smart_monitor_v2, daemon=True)
+        self.monitor_thread.start()
+    
+    def update_status(self, message):
+        """Cập nhật thông báo trên overlay"""
+        if self.root and self.status_label:
+            try:
+                self.status_label.config(text=message)
+                self.root.update()
+            except:
+                pass
+    
+    def update_progress(self, current, total, message=""):
+        """Cập nhật progress"""
+        if self.root and self.progress_label:
+            try:
+                percent = int((current / total) * 100) if total > 0 else 0
+                text = f"📊 Tiến độ: {current}/{total} ({percent}%)"
+                if message:
+                    text += f" - {message}"
+                self.progress_label.config(text=text)
+                self.root.update()
+            except:
+                pass
+    
+    def hide(self):
+        """Ẩn và đóng overlay"""
+        if not self.is_active:
+            logger.debug("Overlay đã tắt rồi, bỏ qua")
+            return
+            
+        logger.info("📺 Đóng overlay...")
+        
+        # 1. Stop monitor TRƯỚC để tránh race condition
+        self.should_monitor = False
+        
+        # 2. Đợi monitor thread kết thúc
+        if self.monitor_thread and self.monitor_thread.is_alive():
+            try:
+                self.monitor_thread.join(timeout=2.0)
+            except:
+                pass
+        
+        # 3. Đóng tkinter window
+        if self.root:
+            try:
+                self.root.quit()
+                self.root.destroy()
+            except Exception as e:
+                logger.debug(f"Lỗi khi đóng overlay root: {e}")
+            finally:
+                self.root = None
+        
+        # 4. Đợi overlay thread kết thúc (nếu có)
+        if self.overlay_thread and self.overlay_thread.is_alive():
+            try:
+                self.overlay_thread.join(timeout=2.0)
+            except:
+                pass
+        
+        # 5. Reset TẤT CẢ các biến để có thể tái sử dụng
+        self.is_active = False
+        self.chrome_hwnd = None
+        self.chrome_process_id = None
+        self.browser_window_rect = None
+        self.is_topmost = False
+        self.status_label = None
+        self.progress_label = None
+        self.progress_bar = None
+        self.overlay_thread = None
+        self.monitor_thread = None
+        
+        logger.info("✅ Overlay đã đóng hoàn toàn")
+    
+    def is_showing(self):
+        """Kiểm tra overlay có đang hiển thị không"""
+        return self.is_active
+
+
+# Global instance để dùng chung
+_overlay_instance = None
+
+
+def get_overlay():
+    """Lấy instance overlay (singleton pattern)"""
+    global _overlay_instance
+    if _overlay_instance is None:
+        _overlay_instance = ScreenOverlay()
+    return _overlay_instance
+
+
+def reset_overlay():
+    """Reset global overlay instance (dùng khi cleanup)"""
+    global _overlay_instance
+    if _overlay_instance:
+        try:
+            _overlay_instance.hide()
+        except:
+            pass
+        _overlay_instance = None
+
+
+def show_overlay(message="🤖 Đang scraping... Vui lòng không thao tác!", driver=None):
+    """Shortcut để hiển thị overlay"""
+    overlay = get_overlay()
+    overlay.show(message, driver=driver)
+
+
+def hide_overlay():
+    """Shortcut để ẩn overlay"""
+    overlay = get_overlay()
+    overlay.hide()
+
+
+def update_overlay_status(message):
+    """Shortcut để cập nhật status"""
+    overlay = get_overlay()
+    overlay.update_status(message)
+
+
+def update_overlay_progress(current, total, message=""):
+    """Shortcut để cập nhật progress"""
+    overlay = get_overlay()
+    overlay.update_progress(current, total, message)
+
+
+class OverlayContext:
+    """
+    Context manager để tự động mở/đóng overlay
+    
+    Usage:
+        with OverlayContext("Đang scraping...", driver=driver):
+            # scraping code here
+            pass
+    """
+    
+    def __init__(self, message="🤖 Đang scraping...", driver=None):
+        self.message = message
+        self.driver = driver
+        self.overlay = get_overlay()
+    
+    def __enter__(self):
+        self.overlay.show(self.message, driver=self.driver)
+        return self.overlay
+    
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.overlay.hide()
+        return False

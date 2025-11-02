@@ -71,8 +71,10 @@ class FileHandler:
             for item in processed_data:
                 all_keys.update(item.keys())
             
-            # Sắp xếp fieldnames: id, name, price, sold, rating, description, image_1, image_2, ...
-            priority_fields = ['id', 'name', 'price', 'sold', 'rating', 'description']
+            # Sắp xếp fieldnames theo thứ tự mới:
+            # id, category, name, original_price, discount, price, sold, rating, description, shop_info, image_1, image_2, ...
+            priority_fields = ['id', 'category', 'name', 'original_price', 'discount', 'price', 
+                             'sold', 'rating', 'description', 'shop_info']
             image_fields = sorted([k for k in all_keys if k.startswith('image_')], 
                                 key=lambda x: int(x.split('_')[1]))
             other_fields = sorted([k for k in all_keys if k not in priority_fields and not k.startswith('image_')])
