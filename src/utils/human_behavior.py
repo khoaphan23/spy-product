@@ -43,44 +43,111 @@ class HumanBehavior:
         logger.debug(f"   ✓ Hoàn thành")
             
     def smooth_scroll(self, scroll_amount, duration=1.0):
+        """Scroll mượt giống người thật - không đều, có dao động"""
         direction = "xuống" if scroll_amount > 0 else "lên"
         logger.debug(f"📜 Scroll {direction} {abs(int(scroll_amount))}px...")
-        steps = SCROLL_SMOOTH_STEPS
-        step_amount = scroll_amount / steps
-        step_delay = duration / steps
-        for _ in range(steps):
-            self.driver.execute_script(f"window.scrollBy(0, {step_amount});")
-            time.sleep(step_delay)
+        
+        # Tăng số bước để mượt hơn
+        steps = random.randint(25, 35)
+        base_step = scroll_amount / steps
+        base_delay = duration / steps
+        
+        for i in range(steps):
+            # Thêm dao động ngẫu nhiên vào mỗi bước (giống chuột người thật)
+            variation = random.uniform(0.7, 1.3)
+            actual_step = base_step * variation
+            
+            # Đôi khi dừng giữa chừng
+            if i > 0 and i % random.randint(8, 12) == 0:
+                time.sleep(random.uniform(0.05, 0.15))
+            
+            self.driver.execute_script(f"window.scrollBy(0, {actual_step});")
+            
+            # Delay cũng dao động
+            delay_variation = random.uniform(0.8, 1.2)
+            time.sleep(base_delay * delay_variation)
             
     def random_scroll_page(self):
+        """Scroll như người dùng thật - chậm rãi, có nghỉ, có lướt ngược"""
         logger.info("📜 Scroll trang ngẫu nhiên...")
         page_height = self.driver.execute_script("return document.body.scrollHeight")
         viewport_height = self.driver.execute_script("return window.innerHeight")
-        scroll_down = random.randint(int(viewport_height * 0.2), int(viewport_height * 0.6))
-        self.smooth_scroll(scroll_down, duration=random.uniform(0.8, 1.5))
-        self.random_delay(0.5, 1.5)
         
-        if random.random() < SCROLL_BACK_PROBABILITY:
-            logger.info("🔄 Scroll lên lại...")
-            scroll_up = random.randint(int(viewport_height * 0.1), int(viewport_height * 0.3))
-            self.smooth_scroll(-scroll_up, duration=random.uniform(0.5, 1.0))
-            self.random_delay(0.3, 0.8)
+        # Scroll xuống chậm hơn, chia thành nhiều đoạn nhỏ
+        num_scrolls = random.randint(2, 3)
+        for i in range(num_scrolls):
+            scroll_down = random.randint(int(viewport_height * 0.15), int(viewport_height * 0.3))
+            duration = random.uniform(1.2, 2.0)  # Chậm hơn
+            self.smooth_scroll(scroll_down, duration=duration)
             
-    def move_mouse_randomly(self):
+            # Nghỉ giữa các lần scroll
+            time.sleep(random.uniform(0.3, 0.8))
+            
+            # Đôi khi di chuột
+            if random.random() < 0.4:
+                self.move_mouse_randomly()
+                time.sleep(random.uniform(0.2, 0.4))
+        
+        # Pause đọc nội dung
+        self.random_delay(0.8, 1.5)
+        
+        # Scroll lên lại (tăng tỷ lệ)
+        if random.random() < 0.5:
+            logger.info("🔄 Scroll lên lại...")
+            scroll_up = random.randint(int(viewport_height * 0.15), int(viewport_height * 0.4))
+            self.smooth_scroll(-scroll_up, duration=random.uniform(0.8, 1.5))
+            self.random_delay(0.4, 1.0)
+            
+    def move_mouse_randomly(self, smooth=True):
+        """Di chuyển chuột giống người thật - có đường cong, không nhảy cóc"""
         try:
             width = self.driver.execute_script("return window.innerWidth")
             height = self.driver.execute_script("return window.innerHeight")
-            x = random.randint(100, width - 100)
-            y = random.randint(100, height - 100)
-            logger.debug(f"🖱️ Di chuyển chuột đến ({x}, {y})")
-            script = f"""
-            var event = new MouseEvent('mousemove', {{
-                'view': window, 'bubbles': true, 'cancelable': true,
-                'clientX': {x}, 'clientY': {y}
-            }});
-            document.dispatchEvent(event);
-            """
-            self.driver.execute_script(script)
+            
+            if smooth:
+                # Lấy vị trí hiện tại (giả định)
+                start_x = random.randint(100, width - 100)
+                start_y = random.randint(100, height - 100)
+                
+                # Vị trí đích
+                end_x = random.randint(100, width - 100)
+                end_y = random.randint(100, height - 100)
+                
+                logger.debug(f"🖱️ Di chuyển chuột ({start_x},{start_y}) → ({end_x},{end_y})")
+                
+                # Di chuyển từng bước nhỏ (tạo đường cong)
+                steps = random.randint(8, 15)
+                for i in range(steps + 1):
+                    progress = i / steps
+                    # Thêm biến động để tạo đường cong tự nhiên
+                    noise_x = random.uniform(-10, 10) if i > 0 and i < steps else 0
+                    noise_y = random.uniform(-10, 10) if i > 0 and i < steps else 0
+                    
+                    current_x = int(start_x + (end_x - start_x) * progress + noise_x)
+                    current_y = int(start_y + (end_y - start_y) * progress + noise_y)
+                    
+                    script = f"""
+                    var event = new MouseEvent('mousemove', {{
+                        'view': window, 'bubbles': true, 'cancelable': true,
+                        'clientX': {current_x}, 'clientY': {current_y}
+                    }});
+                    document.dispatchEvent(event);
+                    """
+                    self.driver.execute_script(script)
+                    time.sleep(random.uniform(0.01, 0.03))
+            else:
+                # Di chuyển nhanh (dùng cho TikTok)
+                x = random.randint(100, width - 100)
+                y = random.randint(100, height - 100)
+                logger.debug(f"🖱️ Di chuyển chuột đến ({x}, {y})")
+                script = f"""
+                var event = new MouseEvent('mousemove', {{
+                    'view': window, 'bubbles': true, 'cancelable': true,
+                    'clientX': {x}, 'clientY': {y}
+                }});
+                document.dispatchEvent(event);
+                """
+                self.driver.execute_script(script)
         except Exception as e:
             logger.debug(f"⚠️ Không thể di chuyển chuột: {e}")
             
@@ -193,24 +260,30 @@ class HumanBehavior:
             for i in range(num_sections):
                 section_num = i + 1
                 logger.info(f"\n   📄 [ĐOẠN {section_num}/{num_sections}]")
-                scroll_amount = random.randint(200, 400)
-                logger.info(f"      ↓ Scroll {scroll_amount}px")
-                self.smooth_scroll(scroll_amount, duration=random.uniform(1.2, 2.0))
                 
+                # Scroll chậm hơn, tự nhiên hơn
+                scroll_amount = random.randint(200, 400)
+                duration = random.uniform(1.8, 2.5)  # Tăng từ 1.2-2.0 lên 1.8-2.5
+                logger.info(f"      ↓ Scroll {scroll_amount}px (trong {duration:.1f}s)")
+                self.smooth_scroll(scroll_amount, duration=duration)
+                
+                # Đọc lâu hơn
                 read_time = random.uniform(*READ_TIME_PER_SECTION)
                 logger.info(f"      ⏱️  Đọc {read_time:.1f}s")
                 self.random_delay(read_time * 0.9, read_time * 1.1)
                 
+                # Tăng tỷ lệ các hành động tự nhiên
                 action_chance = random.random()
-                if action_chance < 0.3:
-                    logger.info(f"      🔄 Scroll lại")
-                    self.smooth_scroll(-100, duration=0.8)
+                if action_chance < 0.4:  # Tăng từ 0.3 lên 0.4
+                    logger.info(f"      🔄 Scroll lại (đọc kỹ)")
+                    self.smooth_scroll(-100, duration=random.uniform(1.0, 1.5))
                     self.random_delay(1.0, 2.0)
-                    self.smooth_scroll(100, duration=0.8)
-                elif action_chance < 0.5:
+                    self.smooth_scroll(100, duration=random.uniform(1.0, 1.5))
+                elif action_chance < 0.7:  # Tăng từ 0.5 lên 0.7
                     logger.info(f"      🖱️  Di chuột")
-                    self.move_mouse_randomly()
-                elif action_chance < 0.65:
+                    self.move_mouse_randomly(smooth=True)
+                    time.sleep(random.uniform(0.2, 0.4))
+                elif action_chance < 0.85:  # Tăng từ 0.65 lên 0.85
                     logger.info(f"      👆 Hover text")
                     try:
                         paragraphs = self.driver.find_elements(By.CSS_SELECTOR, "p, .content, .description")
@@ -223,7 +296,7 @@ class HumanBehavior:
                 
                 if section_num < num_sections:
                     logger.info(f"      ⏸️  Nghỉ")
-                    self.random_delay(0.5, 1.5)
+                    self.random_delay(0.8, 2.0)  # Tăng từ 0.5-1.5 lên 0.8-2.0
             
             logger.info("\n[BƯỚC 4] ⬇️  XEM CUỐI")
             logger.info("   ➜ Scroll cuối trang")
@@ -231,9 +304,11 @@ class HumanBehavior:
             current = self.driver.execute_script("return window.pageYOffset")
             scroll_needed = target_position - current
             if scroll_needed > 0:
-                self.smooth_scroll(scroll_needed, duration=random.uniform(1.5, 2.5))
-                logger.info(f"   ⏱️  Xem {random.uniform(1.5, 3.0):.1f}s")
-                self.random_delay(1.5, 3.0)
+                duration = random.uniform(2.0, 3.5)  # Tăng từ 1.5-2.5 lên 2.0-3.5
+                self.smooth_scroll(scroll_needed, duration=duration)
+                view_time = random.uniform(2.0, 4.0)  # Tăng từ 1.5-3.0 lên 2.0-4.0
+                logger.info(f"   ⏱️  Xem {view_time:.1f}s")
+                self.random_delay(view_time * 0.9, view_time * 1.1)
             
             logger.info("\n" + "─" * 60)
             logger.info("✅ HOÀN THÀNH")
@@ -550,3 +625,59 @@ class HumanBehavior:
             
         except Exception as e:
             logger.debug(f"Lỗi: {e}")
+    
+    def ultra_quick_action(self, mode='etsy'):
+        """
+        Hành động cực nhanh nhưng vẫn tự nhiên
+        - mode='etsy': 3-5s (tránh anti-bot Etsy, cẩn trọng hơn)
+        - mode='tiktok': 1-1.5s (nhanh cho TikTok)
+        """
+        try:
+            # Check popup
+            self.check_and_close_popups()
+            
+            if mode == 'tiktok':
+                # TikTok: rất nhanh (1-1.5s)
+                self.random_delay(0.8, 1.2)
+                
+                # TikTok: scroll nhanh, ít hành động
+                if random.random() < 0.3:
+                    scroll_amount = random.randint(50, 100)
+                    self.driver.execute_script(f"window.scrollBy(0, {scroll_amount});")
+                    time.sleep(0.2)
+            else:
+                # Etsy: hành vi cẩn trọng hơn (3-5s)
+                logger.debug("🛡️ Etsy mode - hành vi cẩn trọng")
+                
+                # 1. Đợi và di chuột (giống người thật vừa vào)
+                self.random_delay(0.5, 0.8)
+                self.move_mouse_randomly(smooth=True)
+                time.sleep(random.uniform(0.3, 0.5))
+                
+                # 2. Scroll xuống chậm rãi (chia nhỏ thành 2-3 lần)
+                num_scrolls = random.randint(2, 3)
+                for _ in range(num_scrolls):
+                    scroll_amount = random.randint(80, 150)
+                    duration = random.uniform(0.8, 1.2)
+                    self.smooth_scroll(scroll_amount, duration=duration)
+                    time.sleep(random.uniform(0.2, 0.4))
+                
+                # 3. Đọc nội dung
+                self.random_delay(0.8, 1.5)
+                
+                # 4. Đôi khi scroll lên lại (như đang xem kỹ)
+                if random.random() < 0.4:
+                    scroll_up = random.randint(50, 100)
+                    self.smooth_scroll(-scroll_up, duration=random.uniform(0.6, 1.0))
+                    time.sleep(random.uniform(0.3, 0.6))
+                
+                # 5. Di chuột lần cuối
+                if random.random() < 0.6:
+                    self.move_mouse_randomly(smooth=True)
+                    time.sleep(0.2)
+                
+                # 6. Pause cuối cùng
+                self.random_delay(0.5, 1.0)
+                
+        except Exception as e:
+            logger.debug(f"Lỗi ultra quick: {e}")

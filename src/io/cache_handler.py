@@ -14,14 +14,19 @@ class CacheHandler:
         Khởi tạo Cache Handler
         
         Args:
-            cache_file: Đường dẫn file cache
+            cache_file: Đường dẫn file cache (None để tắt cache)
         """
         self.cache_file = cache_file
         self.cache = {}
-        self._load_cache()
+        if cache_file is not None:
+            self._load_cache()
+        else:
+            logger.info("Cache đã được tắt")
     
     def _load_cache(self):
         """Load cache từ file"""
+        if self.cache_file is None:
+            return
         try:
             if os.path.exists(self.cache_file):
                 with open(self.cache_file, 'r', encoding='utf-8') as f:
@@ -36,6 +41,8 @@ class CacheHandler:
     
     def _save_cache(self):
         """Lưu cache vào file"""
+        if self.cache_file is None:
+            return
         try:
             # Tạo thư mục nếu chưa có
             os.makedirs(os.path.dirname(self.cache_file), exist_ok=True)
@@ -67,8 +74,10 @@ class CacheHandler:
             url: URL cần kiểm tra
             
         Returns:
-            bool: True nếu đã cache
+            bool: True nếu đã cache (False nếu cache bị tắt)
         """
+        if self.cache_file is None:
+            return False
         url_hash = self._get_url_hash(url)
         return url_hash in self.cache
     
@@ -93,6 +102,8 @@ class CacheHandler:
             url: URL sản phẩm
             product_data: Dữ liệu sản phẩm
         """
+        if self.cache_file is None:
+            return
         url_hash = self._get_url_hash(url)
         
         self.cache[url_hash] = {
@@ -108,6 +119,8 @@ class CacheHandler:
     
     def clear_cache(self):
         """Xóa toàn bộ cache"""
+        if self.cache_file is None:
+            return
         self.cache = {}
         self._save_cache()
         logger.info("Đã xóa toàn bộ cache")
@@ -119,6 +132,8 @@ class CacheHandler:
         Args:
             url: URL cần xóa
         """
+        if self.cache_file is None:
+            return
         url_hash = self._get_url_hash(url)
         if url_hash in self.cache:
             del self.cache[url_hash]

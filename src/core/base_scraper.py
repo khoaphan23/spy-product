@@ -12,7 +12,7 @@ logger = logging.getLogger('TikTokScraper')
 class BaseScraper(ABC):
     """Base class cho tất cả scraper với tích hợp cache tự động"""
     
-    def __init__(self, config: Dict[str, Any], cache_file: str = 'output/cache.json'):
+    def __init__(self, config: Dict[str, Any], cache_file: Optional[str] = 'output/cache.json'):
         self.config = config
         self.cache_handler = CacheHandler(cache_file)
         self.driver = None
