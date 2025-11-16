@@ -273,6 +273,11 @@ ETSY_SELECTORS = {
             'type': SelectorType.XPATH,
             'selector': '/html/body/main/div[3]/div[1]/div/div/div/div[2]/div/div[1]/div/p',
             'description': '✓ Etsy sold/cart info (variant 2)'
+        },
+        {
+            'type': SelectorType.XPATH,
+            'selector': '/html/body/main/div[3]/div[1]/div/div/div/div[2]/div/div[1]/p',
+            'description': '✓ Etsy sold/cart info (variant 3)'
         }
     ],
     

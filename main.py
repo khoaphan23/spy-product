@@ -11,8 +11,11 @@ import sys
 import os
 import warnings
 import signal
+import argparse
+import time
 from pathlib import Path
 from typing import Dict, List, Any
+from collections import defaultdict
 
 # Auto-detect và set UTF-8 cho Windows
 if sys.platform == 'win32':
@@ -84,14 +87,76 @@ def detect_site_type(url: str) -> str:
     Returns:
         str: 'tiktok', 'etsy', hoặc 'unknown'
     """
+    # Tối ưu: Chỉ lower() một lần và cache kết quả
     url_lower = url.lower()
     
-    if 'tiktok.com' in url_lower or 'tiktokshop' in url_lower:
+    # Tối ưu: Kiểm tra điều kiện ngắn gọn hơn
+    if 'tiktok' in url_lower:
         return 'tiktok'
     elif 'etsy.com' in url_lower:
         return 'etsy'
     else:
         return 'unknown'
+
+# Cache platform mapping để tránh tạo lại dictionary nhiều lần
+_PLATFORM_MAPPING = {
+    'tiktok': 'TikTok',
+    'etsy': 'Etsy',
+    'unknown': 'Unknown'
+}
+
+def get_platform_display_name(site_type: str) -> str:
+    """
+    Chuyển đổi site_type thành tên hiển thị platform
+    
+    Args:
+        site_type: Loại site ('tiktok', 'etsy', 'unknown')
+        
+    Returns:
+        str: Tên hiển thị platform ('TikTok', 'Etsy', 'Unknown')
+    """
+    return _PLATFORM_MAPPING.get(site_type, 'Unknown')
+
+def update_missing_platforms(sheet_handler):
+    """
+    Cập nhật platform cho các dòng còn thiếu thông tin platform
+    
+    Args:
+        sheet_handler: Instance GoogleSheetHandler
+        
+    Returns:
+        int: Số dòng đã cập nhật
+    """
+    try:
+        # Lấy tất cả dữ liệu từ sheet
+        all_data = sheet_handler.worksheet.get_all_values()
+        updated_count = 0
+        
+        # Bỏ qua header (dòng 1)
+        for idx, row_data in enumerate(all_data[1:], start=2):
+            # Kiểm tra có link không (cột A)
+            if not row_data or not row_data[0].strip():
+                continue
+            
+            link = row_data[0].strip()
+            
+            # Kiểm tra cột Platform (cột B - index 1) có thiếu không
+            platform_value = row_data[1] if len(row_data) > 1 else ''
+            
+            if not platform_value.strip():
+                # Phát hiện platform từ URL sử dụng logic có sẵn
+                site_type = detect_site_type(link)
+                platform_name = get_platform_display_name(site_type)
+                
+                if platform_name != 'Unknown':
+                    # Cập nhật platform vào cột B
+                    sheet_handler.worksheet.update_cell(idx, 2, platform_name)  # Cột B (2)
+                    updated_count += 1
+        
+        return updated_count
+        
+    except Exception as e:
+        return 0
 
 def group_links_by_site(links: List[Dict[str, Any]]) -> Dict[str, List[Dict[str, Any]]]:
     """
@@ -103,17 +168,14 @@ def group_links_by_site(links: List[Dict[str, Any]]) -> Dict[str, List[Dict[str,
     Returns:
         dict: Dictionary với key là site type, value là danh sách links
     """
-    grouped = {
-        'tiktok': [],
-        'etsy': [],
-        'unknown': []
-    }
+    # Tối ưu: Sử dụng defaultdict để tránh kiểm tra key tồn tại
+    grouped = defaultdict(list)
     
     for link_data in links:
         site_type = detect_site_type(link_data['link'])
         grouped[site_type].append(link_data)
     
-    return grouped
+    return dict(grouped)
 
 def clear_site_cache(site_type: str):
     """
@@ -131,11 +193,23 @@ def clear_site_cache(site_type: str):
     if cache_file and os.path.exists(cache_file):
         try:
             os.remove(cache_file)
-            print(f"🗑️  Đã xóa cache cũ: {cache_file}")
         except Exception as e:
-            print(f"⚠️  Không thể xóa cache {cache_file}: {str(e)}")
+            pass
 
 def clear_log_files(log_dir='logs'):
+    """Xóa tất cả file log sau khi đóng handlers"""
+    import logging
+    
+    # Đóng tất cả logging handlers trước khi xóa file
+    try:
+        root_logger = logging.getLogger()
+        for handler in root_logger.handlers[:]:
+            handler.close()
+            root_logger.removeHandler(handler)
+    except:
+        pass
+    
+    # Xóa file log
     if not os.path.exists(log_dir):
         return
     
@@ -144,6 +218,8 @@ def clear_log_files(log_dir='logs'):
         for log_file in log_files:
             log_path = os.path.join(log_dir, log_file)
             try:
+                # Đợi một chút để đảm bảo file đã được đóng
+                time.sleep(0.1)
                 os.remove(log_path)
             except:
                 pass
@@ -168,23 +244,180 @@ def create_scraper(site_type: str, config: Dict[str, Any]):
     else:
         return None
 
+def process_row_by_row(sheet_handler, config, logger):
+    """
+    Xử lý từng hàng một: quét → crawl → cập nhật tất cả dữ liệu → hàng tiếp theo
+    Logic mới: không quét hết rồi mới crawl, mà xử lý tuần tự từng hàng
+    
+    Args:
+        sheet_handler: GoogleSheetHandler instance
+        config: Dictionary cấu hình
+        logger: Logger instance
+        
+    Returns:
+        tuple: (total_success, total_failed)
+    """
+    print("🚀 Bắt đầu scrapers...")
+    total_success = 0
+    total_failed = 0
+    processed_rows = set()  # Lưu các dòng đã xử lý trong session này
+    row_count = 0
+    
+    # Dictionary lưu scraper cho mỗi site type để tái sử dụng
+    scrapers = {}
+    active_scraper = None  # Lưu scraper đang hoạt động hiện tại
+    
+    try:
+        while True:
+            # Lấy hàng tiếp theo còn thiếu dữ liệu (bao gồm cả các dòng chưa có platform)
+            next_row = sheet_handler.get_next_row_with_missing_data(processed_rows)
+            
+            if not next_row:
+                logger.info("Không còn hàng nào thiếu dữ liệu")
+                break
+            
+            row = next_row['row']
+            url = next_row['link']
+            missing_fields = next_row['missing_fields']
+            row_count += 1
+            
+            # Phát hiện site type
+            site_type = detect_site_type(url)
+            platform_name = get_platform_display_name(site_type)
+            
+            # Bỏ qua nếu là unknown
+            if site_type == 'unknown':
+                logger.warning(f"Hàng {row}: Không xác định được platform")
+                processed_rows.add(row)
+                total_failed += 1
+                continue
+            
+            logger.info(f"Xử lý hàng {row} [{platform_name}]: {url}")
+            
+            # Nếu scraper trước đó khác loại với scraper hiện tại và scraper đó đang hoạt động, đóng nó lại
+            if active_scraper and active_scraper[0] != site_type:
+                try:
+                    active_scraper[1].close()
+                    active_scraper = None
+                except Exception as e:
+                    logger.error(f"Lỗi khi đóng scraper trước: {str(e)}")
+            
+            # Khởi tạo scraper nếu chưa có hoặc đã đóng cho site type này
+            if site_type not in scrapers or active_scraper is None:
+                try:
+                    scrapers[site_type] = create_scraper(site_type, config)
+                    if not scrapers[site_type]:
+                        logger.error(f"Không hỗ trợ site type: {site_type}")
+                        processed_rows.add(row)
+                        total_failed += 1
+                        continue
+                    active_scraper = [site_type, scrapers[site_type]]
+                except Exception as e:
+                    logger.error(f"Lỗi khởi tạo scraper cho {site_type}: {str(e)}")
+                    processed_rows.add(row)
+                    total_failed += 1
+                    continue
+            else:
+                active_scraper = [site_type, scrapers[site_type]]
+            
+            scraper = scrapers[site_type]
+            
+            # Crawl dữ liệu từ web (luôn crawl lại, không dùng cache)
+            try:
+                product_data = scraper.scrape_product(url)
+                
+                # Đảm bảo sản phẩm có platform
+                if product_data and not product_data.get('platform'):
+                    product_data['platform'] = platform_name
+                
+                # Thêm platform vào danh sách missing_fields nếu chưa có
+                if 'platform' not in missing_fields:
+                    missing_fields.append('platform')
+                
+                # Kiểm tra có dữ liệu không
+                if product_data and product_data.get('name'):
+                    # Cập nhật TẤT CẢ các cột cần thiết vào Google Sheet
+                    sheet_handler.update_product_info(row, product_data, missing_fields)
+                    logger.info(f"Crawl thành công hàng {row}")
+                    total_success += 1
+                else:
+                    logger.warning(f"Không lấy được dữ liệu từ hàng {row}")
+                    total_failed += 1
+                
+                # Đóng tab hiện tại và tạo tab mới cho sản phẩm tiếp theo
+                try:
+                    driver = scraper.driver
+                    if driver:
+                        # Xóa overlay cũ trước khi đóng tab
+                        try:
+                            from src.utils.screen_overlay import reset_overlay
+                            reset_overlay()
+                            time.sleep(0.3)
+                        except:
+                            pass
+                        
+                        # Tối ưu: Đóng tab cũ và tạo tab mới hiệu quả hơn
+                        current_handle = driver.current_window_handle
+                        
+                        # Tạo tab mới
+                        driver.execute_script("window.open('about:blank', '_blank');")
+                        
+                        # Lấy tất cả handles và tìm handle mới (handle cuối cùng thường là tab mới)
+                        handles = driver.window_handles
+                        new_handle = handles[-1] if handles[-1] != current_handle else handles[0]
+                        
+                        # Chuyển sang tab mới trước khi đóng tab cũ
+                        driver.switch_to.window(new_handle)
+                        driver.switch_to.window(current_handle)
+                        driver.close()
+                        driver.switch_to.window(new_handle)
+                        logger.info(f"Closed previous tab and opened new one")
+                except Exception as e:
+                    logger.warning(f"Lỗi khi đóng/mở tab: {str(e)}")
+            
+            except Exception as e:
+                logger.error(f"Lỗi khi xử lý hàng {row}: {str(e)}")
+                total_failed += 1
+            
+            # Đánh dấu đã xử lý
+            processed_rows.add(row)
+            
+    finally:
+        # Đóng tất cả scrapers
+        for site_type, scraper in scrapers.items():
+            try:
+                scraper.close()
+            except Exception as e:
+                logger.error(f"Lỗi khi đóng scraper {site_type}: {str(e)}")
+    
+    return total_success, total_failed
+
 def main():
     """Hàm chính"""
+    
+    # Parse command line arguments
+    parser = argparse.ArgumentParser(description='Multi-platform Product Scraper')
+    parser.add_argument('--update-platforms-only', 
+                       action='store_true', 
+                       help='Chỉ cập nhật thông tin platform cho dữ liệu hiện có, không scraping')
+    args = parser.parse_args()
     
     # Setup graceful shutdown handler
     def signal_handler(signum, frame):
         """Xử lý Ctrl+C gracefully"""
-        print("\n\n⚠️  Đang dừng chương trình...")
         try:
             from src.utils.screen_overlay import reset_overlay
             reset_overlay()
+        except:
+            pass
+        try:
+            clear_log_files()
         except:
             pass
         sys.exit(0)
     
     signal.signal(signal.SIGINT, signal_handler)
     
-    print("🚀 Multi-platform Product Scraper")
     
     # Đọc config
     try:
@@ -212,107 +445,55 @@ def main():
         print(f"❌ Lỗi kết nối Google Sheet: {str(e)}")
         return
     
-    # Lấy danh sách links còn thiếu dữ liệu
-    links = sheet_handler.get_links_with_missing_data()
-    
-    if not links:
-        logger.info("Tất cả links đã có đủ dữ liệu!")
-        print("✅ Tất cả links đã có đủ dữ liệu!")
-        return
-    
-    print(f"📋 Tìm thấy {len(links)} link còn thiếu dữ liệu")
-    logger.info(f"Tìm thấy {len(links)} link còn thiếu dữ liệu")
-    
-    # Phân nhóm links theo site type
-    grouped_links = group_links_by_site(links)
-    
-    # Hiển thị thống kê
-    print(f"📊 Phân bổ: TikTok={len(grouped_links['tiktok'])}, Etsy={len(grouped_links['etsy'])}, Unknown={len(grouped_links['unknown'])}")
-    logger.info(f"Phân bổ: TikTok={len(grouped_links['tiktok'])}, Etsy={len(grouped_links['etsy'])}, Unknown={len(grouped_links['unknown'])}")
-    
-    # Bỏ qua links unknown
-    if grouped_links['unknown']:
-        print(f"⚠️  Bỏ qua {len(grouped_links['unknown'])} link không xác định được site")
-        logger.warning(f"Bỏ qua {len(grouped_links['unknown'])} link không xác định được site")
-    
-    # Biến đếm tổng
-    total_success = 0
-    total_failed = 0
-    
-    # Xử lý từng site type
-    for site_type in ['tiktok', 'etsy']:
-        site_links = grouped_links[site_type]
-        
-        if not site_links:
-            continue
-        
-        site_name = site_type.upper()
-        print(f"\n🛍️  Xử lý {site_name} ({len(site_links)} links)")
-        logger.info(f"Bắt đầu xử lý {site_name} với {len(site_links)} links")
-        
-        # Xóa cache cũ trước khi cào (để đảm bảo dữ liệu mới nhất)
-        clear_site_cache(site_type)
-        
-        # Khởi tạo scraper cho site type này
-        try:
-            scraper = create_scraper(site_type, config['scraper'])
-            if not scraper:
-                logger.error(f"Không hỗ trợ site type: {site_type}")
-                print(f"❌ Không hỗ trợ site type: {site_type}")
-                continue
-        except Exception as e:
-            logger.error(f"Không thể khởi tạo scraper cho {site_type}: {str(e)}")
-            print(f"❌ Lỗi khởi tạo scraper cho {site_type}: {str(e)}")
-            continue
-        
-        # Biến đếm cho site này
-        site_success = 0
-        site_failed = 0
-        
-        try:
-            # Xử lý từng link của site này
-            for idx, link_data in enumerate(site_links, 1):
-                row = link_data['row']
-                url = link_data['link']
-                missing_fields = link_data['missing_fields']
+    # Xử lý trường hợp chỉ cập nhật platform
+    if args.update_platforms_only:
+        # Hàm này chỉ được gọi trong chế độ update-platforms-only
+        def update_platforms_only():
+            """Chỉ cập nhật platform cho tất cả các hàng, không crawl"""
+            updated_count = 0
+            processed_rows = set()
+            row_count = 0
+            
+            while True:
+                # Lấy hàng tiếp theo 
+                next_row = sheet_handler.get_next_row_with_missing_data(processed_rows)
                 
-                logger.info(f"[{idx}/{len(site_links)}] Xử lý dòng {row}: {url}")
-                logger.info(f"    Các cột thiếu: {', '.join(missing_fields)}")
-                
-                try:
-                    # Scrape trực tiếp (không dùng cache)
-                    product_data = scraper.scrape_product(url)
+                if not next_row:
+                    break
                     
-                    # Kiểm tra có dữ liệu không
-                    if product_data and product_data.get('name'):
-                        # Cập nhật CHỈ những cột còn thiếu vào Google Sheet
-                        sheet_handler.update_product_info(row, product_data, missing_fields)
-                        
-                        site_success += 1
-                        total_success += 1
-                    else:
-                        site_failed += 1
-                        total_failed += 1
-                        logger.warning(f"Không lấy được dữ liệu từ dòng {row}")
-                        
-                except Exception as e:
-                    site_failed += 1
-                    total_failed += 1
-                    logger.error(f"Lỗi khi xử lý dòng {row}: {str(e)}")
+                row = next_row['row']
+                url = next_row['link']
+                row_count += 1
+                
+                # Phát hiện platform từ URL
+                site_type = detect_site_type(url)
+                platform_name = get_platform_display_name(site_type)
+                
+                # Cập nhật platform vào sheet
+                if platform_name != 'Unknown' and 'platform' in next_row['missing_fields']:
+                    try:
+                        sheet_handler.worksheet.update_cell(row, 2, platform_name)  # Cột B (2)
+                        updated_count += 1
+                    except Exception as e:
+                        logger.error(f"Dòng {row}: Lỗi cập nhật platform: {str(e)}")
+                
+                processed_rows.add(row)
             
-            # Tổng kết cho site này
-            print(f"✅ {site_name}: {site_success} thành công | ❌ {site_failed} thất bại")
-            logger.info(f"Hoàn thành {site_name}: {site_success} thành công, {site_failed} thất bại")
+            return updated_count, row_count
             
-        finally:
-            # Đóng scraper cho site này
-            try:
-                scraper.close()
-            except:
-                pass
-            
-            # Xóa cache sau khi scrape xong (cleanup)
-            clear_site_cache(site_type)
+        try:
+            updated_count, total_rows = update_platforms_only()
+            logger.info(f"Cập nhật platform: {updated_count}/{total_rows} hàng")
+        except Exception as e:
+            logger.error(f"Lỗi khi cập nhật platform: {str(e)}")
+        
+        # Xóa file log sau khi cập nhật platform xong
+        clear_log_files()
+        return
+    logger.info("Bắt đầu xử lý với logic mới")
+    
+    # Gọi hàm xử lý từng hàng
+    total_success, total_failed = process_row_by_row(sheet_handler, config['scraper'], logger)
     
     # Cleanup overlay instance
     try:
@@ -322,12 +503,7 @@ def main():
         pass
     
     # Tổng kết cuối cùng
-    print(f"\n{'='*60}")
-    print(f"📊 TỔNG KẾT")
-    print(f"{'='*60}")
-    print(f"✅ Thành công: {total_success}")
-    print(f"❌ Thất bại: {total_failed}")
-    print(f"{'='*60}")
+    print(f"\n✅ Thành công: {total_success} | ❌ Thất bại: {total_failed}")
     logger.info(f"Hoàn thành! Tổng: {total_success} thành công, {total_failed} thất bại")
     
     # Xóa tất cả file log sau khi chạy xong
@@ -337,10 +513,24 @@ if __name__ == '__main__':
     try:
         main()
     except KeyboardInterrupt:
-        print("\n\n⚠️  Đã dừng chương trình!")
+        pass
     except Exception as e:
-        print(f"\n❌ Lỗi không mong muốn: {str(e)}")
+        import logging
+        logging.error(f"Lỗi không mong muốn: {str(e)}")
     finally:
+        # Đảm bảo đóng tất cả overlay khi kết thúc
+        try:
+            from src.utils.screen_overlay import reset_overlay
+            reset_overlay()
+        except:
+            pass
+        
+        # Xóa tất cả file log khi kết thúc (trong mọi trường hợp)
+        try:
+            clear_log_files()
+        except:
+            pass
+            
         # Suppress cleanup exceptions
         import sys
         sys.stderr = open(os.devnull, 'w')

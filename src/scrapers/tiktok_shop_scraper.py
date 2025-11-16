@@ -14,6 +14,9 @@ import warnings
 from typing import Dict, Any
 from fake_useragent import UserAgent
 import undetected_chromedriver as uc
+from selenium.webdriver.support.ui import WebDriverWait
+from selenium.webdriver.common.by import By
+from selenium.webdriver.support import expected_conditions as EC
 
 from src.core.base_scraper import BaseScraper
 from src.utils.human_behavior import HumanBehavior
@@ -36,10 +39,8 @@ class TikTokShopScraper(BaseScraper):
         # Khởi tạo human behavior simulator
         self.human = HumanBehavior(self.driver)
         
-        # Khởi tạo selector helper
-        self.selector_helper = SelectorHelper(self.driver, timeout=1.5)
-        
-        logger.info("✅ Đã khởi tạo TikTok Scraper - Direct Mode")
+        # Khởi tạo selector helper với timeout dài hơn cho TikTok (5s)
+        self.selector_helper = SelectorHelper(self.driver, timeout=5, fast_fail=False)
     
     def _setup_driver(self):
         """Thiết lập Chrome driver với anti-detect và retry logic"""
@@ -83,8 +84,6 @@ class TikTokShopScraper(BaseScraper):
                     if user_data_dir:
                         options.add_argument(f'--user-data-dir={user_data_dir}')
                         options.add_argument(f'--profile-directory={profile_dir}')
-                        logger.info(f"Sử dụng Chrome profile: {profile_dir}")
-                        logger.warning("Lưu ý: Đóng tất cả cửa sổ Chrome trước khi chạy!")
                 
                 # Anti-detect options
                 options.add_argument('--disable-blink-features=AutomationControlled')
@@ -99,15 +98,9 @@ class TikTokShopScraper(BaseScraper):
                 options.add_argument(f'user-agent={UserAgent().random}')
                 
                 # Khởi tạo driver
-                if attempt > 0:
-                    logger.info(f"🔧 Đang khởi tạo Chrome driver... (Lần thử {attempt + 1}/{max_retries})")
-                else:
-                    logger.info("🔧 Đang khởi tạo Chrome driver...")
-                
                 self.driver = uc.Chrome(options=options, use_subprocess=True)
                 
                 # Chờ driver ổn định
-                logger.info("⏳ Đợi driver ổn định...")
                 time.sleep(5)
                 
                 # Kiểm tra window handle và driver có hoạt động không
@@ -121,8 +114,7 @@ class TikTokShopScraper(BaseScraper):
                     self.driver.switch_to.window(window_handles[0])
                     
                     # Kiểm tra driver có phản hồi không
-                    current_url = self.driver.current_url
-                    logger.info(f"✅ Driver đã sẵn sàng, current URL: {current_url}")
+                    _ = self.driver.current_url
                     
                 except Exception as check_error:
                     logger.warning(f"⚠️ Lỗi kiểm tra driver: {check_error}")
@@ -134,7 +126,6 @@ class TikTokShopScraper(BaseScraper):
                     self.driver = None
                     
                     if attempt < max_retries - 1:
-                        logger.info(f"⏳ Đợi {retry_delay} giây trước khi thử lại...")
                         time.sleep(retry_delay)
                         continue
                     else:
@@ -143,7 +134,6 @@ class TikTokShopScraper(BaseScraper):
                 # Set timeout
                 self.driver.set_page_load_timeout(self.config.get('page_load_timeout', 30))
                 
-                logger.info("✅ Đã khởi tạo Chrome driver thành công")
                 return  # Thành công, thoát khỏi retry loop
             
             except Exception as e:
@@ -163,8 +153,6 @@ class TikTokShopScraper(BaseScraper):
                     self.driver = None
                 
                 if is_window_closed_error and attempt < max_retries - 1:
-                    logger.warning(f"⚠️ Window đã bị đóng (lần thử {attempt + 1}/{max_retries}): {str(e)}")
-                    logger.info(f"⏳ Đợi {retry_delay} giây trước khi thử lại...")
                     time.sleep(retry_delay)
                     continue
                 else:
@@ -174,7 +162,7 @@ class TikTokShopScraper(BaseScraper):
     
     def _open_product_page(self, url: str) -> bool:
         """
-        Mở trang sản phẩm
+        Mở trang sản phẩm và đợi trang load hoàn toàn
         
         Args:
             url: URL sản phẩm
@@ -188,11 +176,38 @@ class TikTokShopScraper(BaseScraper):
             self.driver.set_window_position(100, 50)
             
             # Mở URL
-            logger.info(f"🌐 Đang mở: {url}")
             self.driver.get(url)
             
-            # Đợi trang load
-            time.sleep(1)
+            # ⭐ Đợi trang load hoàn toàn (document.readyState === 'complete')
+            WebDriverWait(self.driver, 15).until(
+                lambda d: d.execute_script('return document.readyState') == 'complete'
+            )
+            
+            # Đợi thêm một chút để các elements động render xong
+            time.sleep(3)
+            
+            # ⭐ Đợi ít nhất một element quan trọng xuất hiện (tên sản phẩm hoặc giá)
+            # Điều này đảm bảo nội dung chính đã được render
+            try:
+                # Đợi tên sản phẩm hoặc giá xuất hiện
+                WebDriverWait(self.driver, 10).until(
+                    EC.any_of(
+                        EC.presence_of_element_located((By.CSS_SELECTOR, 'span[data-fmp="true"]')),
+                        EC.presence_of_element_located((By.XPATH, '/html/body/div[1]/div/div/div/div[2]/div/div[2]/div[2]/div/div[1]/div[1]/span[2]'))
+                    )
+                )
+            except Exception:
+                # Vẫn tiếp tục, có thể elements sẽ xuất hiện sau
+                pass
+            
+            # Scroll nhẹ để trigger lazy loading (nếu có)
+            self.driver.execute_script("window.scrollTo(0, 200);")
+            time.sleep(0.5)
+            self.driver.execute_script("window.scrollTo(0, 0);")
+            time.sleep(0.5)
+            
+            # Đợi thêm một chút để đảm bảo mọi thứ đã ổn định
+            time.sleep(5)
             
             return True
             
@@ -225,7 +240,6 @@ class TikTokShopScraper(BaseScraper):
         """
         try:
             lines = [l.strip() for l in shop_text.split('\n') if l.strip()]
-            logger.debug(f"📋 Shop raw lines: {lines}")
             
             shop_name = ''
             shop_rating = ''
@@ -308,6 +322,7 @@ class TikTokShopScraper(BaseScraper):
             dict: Thông tin sản phẩm (12 fields)
         """
         product_data = {
+            'platform': 'TikTok',  # Nền tảng TikTok Shop
             'id': 'no_data',
             'category': 'no_data',
             'name': 'no_data',
@@ -322,19 +337,29 @@ class TikTokShopScraper(BaseScraper):
         }
         
         try:
-            # Lấy overlay instance
-            overlay = get_overlay()
-            
-            logger.info(f"🔍 Bắt đầu scrape: {url}")
-            
             # Mở trang sản phẩm
             if not self._open_product_page(url):
                 logger.error("Không thể mở trang")
                 return product_data
             
-            # Hiển thị overlay để tránh can thiệp
-            overlay.show(message="🤖 Đang scraping TikTok Shop... Vui lòng không thao tác!", driver=self.driver)
-            logger.info("🔒 Đã khóa window")
+            # Đảm bảo tạo overlay mới cho mỗi sản phẩm
+            overlay = None
+            try:
+                # Import các module cần thiết
+                from src.utils.screen_overlay import get_overlay
+                
+                # Lấy overlay instance (dùng chung, không cần reset)
+                overlay = get_overlay()
+                
+                # Hiển thị overlay (tự động cập nhật nếu đã có)
+                overlay.show(message="🤖 Đang scraping TikTok Shop... Vui lòng không thao tác!", driver=self.driver)
+                
+                # Đợi một chút để overlay hiển thị hoàn toàn
+                time.sleep(0.3)
+                
+            except Exception:
+                # Vẫn tiếp tục ngay cả khi không tạo được overlay
+                pass
             
             # Mô phỏng hành vi người dùng - ultra quick mode TikTok (1s)
             self.human.ultra_quick_action(mode='tiktok')
@@ -352,12 +377,8 @@ class TikTokShopScraper(BaseScraper):
                 categories = [c.strip() for c in category_text.split('\n') if c.strip()]
                 if categories:
                     product_data['category'] = ';'.join(categories)
-                    logger.info(f"✓ Category: {product_data['category']}")
                 else:
                     product_data['category'] = 'no_data'
-            
-            if product_data['category'] == 'no_data':
-                logger.warning("⚠️ Không tìm thấy category")
             
             # Tên sản phẩm (sử dụng selector helper)
             product_data['name'] = self.selector_helper.extract_field(
@@ -365,8 +386,6 @@ class TikTokShopScraper(BaseScraper):
                 'name', 
                 default='no_data'
             )
-            if product_data['name'] and product_data['name'] != 'no_data':
-                logger.info(f"✓ Tên: {product_data['name']}")
             
             # Giá gốc (dùng selector helper)
             original_price_text = self.selector_helper.extract_field(
@@ -378,12 +397,8 @@ class TikTokShopScraper(BaseScraper):
                 numbers = re.findall(r'\d+', original_price_text.replace('d', '').replace('dong', ''))
                 if numbers:
                     product_data['original_price'] = '.'.join(numbers[:2]) if len(numbers) >= 2 else numbers[0]
-                    logger.info(f"✓ Giá gốc: {product_data['original_price']}")
                 else:
                     product_data['original_price'] = 'no_data'
-            
-            if product_data['original_price'] == 'no_data':
-                logger.warning("⚠️ Không tìm thấy giá gốc")
             
             # Giảm giá (%) - dùng selector helper
             discount_text = self.selector_helper.extract_field(
@@ -395,12 +410,8 @@ class TikTokShopScraper(BaseScraper):
                 discount_match = re.search(r'(\d+)%', discount_text)
                 if discount_match:
                     product_data['discount'] = discount_match.group(1) + '%'
-                    logger.info(f"✓ Giảm giá: {product_data['discount']}")
                 else:
                     product_data['discount'] = 'no_data'
-            
-            if product_data['discount'] == 'no_data':
-                logger.warning("⚠️ Không tìm thấy giảm giá")
             
             # Giá bán thực tế - dùng selector helper
             price_text = self.selector_helper.extract_field(
@@ -418,12 +429,6 @@ class TikTokShopScraper(BaseScraper):
                     product_data['price'] = numbers[0]
                 else:
                     product_data['price'] = 'no_data'
-                    
-                if product_data['price'] != 'no_data':
-                    logger.info(f"✓ Giá bán thực tế: {product_data['price']}")
-            
-            if product_data['price'] == 'no_data':
-                logger.warning("⚠️ Không tìm thấy giá bán")
             
             # Rating - dùng selector helper với logic kiểm tra
             rating_text = self.selector_helper.extract_field(
@@ -439,13 +444,10 @@ class TikTokShopScraper(BaseScraper):
                     rating_value = float(rating_text)
                     if 0 <= rating_value <= 5:
                         product_data['rating'] = rating_text
-                        logger.info(f"✓ Rating: {product_data['rating']}")
                     else:
                         product_data['rating'] = 'no_data'
-                        logger.warning(f"⚠️ Rating ngoài phạm vi 0-5: {rating_value}")
                 else:
                     product_data['rating'] = 'no_data'
-                    logger.warning(f"⚠️ Không parse được rating từ text: {rating_text}")
             
             # Lượt bán - dùng selector helper
             sold_text = self.selector_helper.extract_field(
@@ -459,10 +461,8 @@ class TikTokShopScraper(BaseScraper):
                 sold_match = re.search(r'(\d+(?:[.,]\d+)?[kKmM]?)', sold_text)
                 if sold_match:
                     product_data['sold'] = sold_match.group(1)
-                    logger.info(f"✓ Lượt bán: {product_data['sold']}")
                 else:
                     product_data['sold'] = 'no_data'
-                    logger.warning(f"⚠️ Không parse được lượt bán từ text: {sold_text}")
             
             # Shop info - dùng selector từ config
             shop_info_text = self.selector_helper.extract_field(
@@ -470,25 +470,16 @@ class TikTokShopScraper(BaseScraper):
                 'shop_info',
                 default='no_data'
             )
-            logger.debug(f"DEBUG TikTok shop_info_text: '{shop_info_text}'")
-            logger.debug(f"DEBUG TikTok shop_info_text length: {len(shop_info_text) if shop_info_text else 0}")
             
             if shop_info_text and shop_info_text != 'no_data':
                 # Parse shop info từ text (logic custom)
                 parsed_shop_info = self._parse_shop_info(shop_info_text)
-                logger.debug(f"DEBUG TikTok parsed_shop_info: '{parsed_shop_info}'")
                 if parsed_shop_info:
                     product_data['shop_info'] = parsed_shop_info
-                    logger.info(f"✓ Chi tiết shop: {product_data['shop_info']}")
                 else:
                     product_data['shop_info'] = 'no_data'
-                    logger.warning(f"⚠️ Không parse được shop info từ text: {shop_info_text[:200]}")
             else:
                 product_data['shop_info'] = 'no_data'
-                logger.warning(f"⚠️ Không lấy được shop_info_text")
-            
-            if product_data['shop_info'] == 'no_data':
-                logger.warning("⚠️ Không tìm thấy chi tiết shop")
             
             # Mô tả - dùng selector helper
             self.driver.execute_script("window.scrollTo(0, document.body.scrollHeight * 0.6);")
@@ -513,10 +504,6 @@ class TikTokShopScraper(BaseScraper):
                                 break
                 
                 product_data['description'] = description
-                logger.info(f"✓ Mô tả: {len(description)} ký tự")
-            
-            if product_data['description'] == 'no_data':
-                logger.warning("⚠️ Không tìm thấy mô tả")
             
             # Ảnh - dùng selector helper với extract_images
             self.driver.execute_script("window.scrollTo(0, 0);")
@@ -529,20 +516,50 @@ class TikTokShopScraper(BaseScraper):
             
             if images_list:
                 product_data['images'] = images_list
-                logger.info(f"✓ Tìm thấy {len(images_list)} ảnh")
             else:
                 product_data['images'] = 'no_data'
-                logger.warning("⚠️ Không tìm thấy ảnh")
             
-            logger.info(f"✅ Scrape thành công: {product_data['name']}")
+            # ⭐ DEBUG: Kiểm tra xem có bao nhiêu field bị "no_data"
+            no_data_fields = [k for k, v in product_data.items() if v == 'no_data' or (isinstance(v, list) and not v)]
+            if len(no_data_fields) > 5:  # Nếu hơn 5 fields bị no_data
+                logger.error(f"❌ CẢNH BÁO: {len(no_data_fields)} fields bị 'no_data': {no_data_fields}")
+                logger.error(f"   URL: {url}")
+                logger.error(f"   Current URL: {self.driver.current_url}")
+                
+                # Lưu page source để debug
+                try:
+                    import os
+                    debug_dir = "debug_pages"
+                    os.makedirs(debug_dir, exist_ok=True)
+                    product_id = product_data.get('id', 'unknown')
+                    debug_file = os.path.join(debug_dir, f"tiktok_{product_id}_{int(time.time())}.html")
+                    with open(debug_file, 'w', encoding='utf-8') as f:
+                        f.write(self.driver.page_source)
+                    logger.error(f"   💾 Đã lưu page source vào: {debug_file}")
+                    
+                    # Lưu screenshot
+                    screenshot_file = debug_file.replace('.html', '.png')
+                    self.driver.save_screenshot(screenshot_file)
+                    logger.error(f"   📸 Đã lưu screenshot vào: {screenshot_file}")
+                except Exception as debug_error:
+                    logger.error(f"   ⚠️ Không thể lưu debug files: {debug_error}")
             
             # Random delay (0.5-1s)
             delay = self.config.get('delay_between_requests', 0.5)
             actual_delay = delay + random.uniform(0, 0.5)
             time.sleep(actual_delay)
             
+            # Ẩn overlay sau khi scrape xong - LƯÐ Ý: KHÔNG dùng overlay.hide() ở đây
+            # Việc ẩn overlay sẽ được thực hiện ở main.py trước khi đóng tab
+            
         except Exception as e:
             logger.error(f"❌ Lỗi khi scrape {url}: {str(e)}")
+            # Trong trường hợp có lỗi, vẫn cần ẩn overlay
+            try:
+                if 'overlay' in locals() and overlay:
+                    overlay.hide()
+            except:
+                pass
         
         return product_data
     
@@ -550,10 +567,12 @@ class TikTokShopScraper(BaseScraper):
         """Đóng browser"""
         # ⭐ Ẩn overlay TRƯỚC KHI đóng browser
         try:
-            overlay.hide()
-            logger.info("🔓 Đã ẩn overlay")
-        except Exception as e:
-            logger.debug(f"Lỗi khi ẩn overlay: {e}")
+            from src.utils.screen_overlay import get_overlay
+            overlay = get_overlay()
+            if overlay and overlay.is_active:
+                overlay.hide()
+        except Exception:
+            pass
         
         try:
             if hasattr(self, 'driver') and self.driver:
@@ -565,7 +584,6 @@ class TikTokShopScraper(BaseScraper):
                     except (OSError, Exception):
                         pass
                 self.driver = None
-                logger.info("✅ Đã đóng browser")
         except:
             pass
     

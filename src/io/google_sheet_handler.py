@@ -1,8 +1,25 @@
 import gspread
 from google.oauth2.service_account import Credentials
 import logging
+import time
 
 logger = logging.getLogger('TikTokScraper')
+
+# Cache required_columns dictionary để tránh tạo lại nhiều lần
+REQUIRED_COLUMNS = {
+    'platform': 1,     # Cột B
+    'id': 2,           # Cột C
+    'category': 3,     # Cột D
+    'name': 4,         # Cột E
+    'original_price': 5,  # Cột F
+    'discount': 6,     # Cột G
+    'price': 7,        # Cột H
+    'sold': 8,         # Cột I
+    'rating': 9,       # Cột J
+    'description': 10, # Cột K
+    'images': 11,      # Cột L
+    'shop_info': 12    # Cột M
+}
 
 class GoogleSheetHandler:
     """Class xử lý Google Sheet"""
@@ -20,6 +37,8 @@ class GoogleSheetHandler:
         self.sheet_name = sheet_name
         self.worksheet_name = worksheet_name
         self.worksheet = None
+        self._data_cache = None  # Cache dữ liệu để tránh gọi API nhiều lần
+        self._cache_timestamp = 0
         self._connect()
     
     def _connect(self):
@@ -107,8 +126,8 @@ class GoogleSheetHandler:
             list: Danh sách các link cần cập nhật và các cột còn thiếu
         """
         try:
-            # Lấy tất cả dữ liệu từ sheet
-            all_data = self.worksheet.get_all_values()
+            # Lấy tất cả dữ liệu từ sheet (với cache)
+            all_data = self._get_all_data_cached()
             
             links_to_process = []
             
@@ -120,27 +139,9 @@ class GoogleSheetHandler:
                 
                 link = row_data[0].strip()
                 
-                # Định nghĩa các cột cần thiết (index bắt đầu từ 0)
-                # B:ID(1), C:Category(2), D:Name(3), E:Giá gốc(4), F:Giảm giá(5), 
-                # G:Giá bán(6), H:Lượt bán(7), I:Rating(8), J:Mô tả(9), 
-                # K:Ảnh(10), L:Shop info(11)
-                required_columns = {
-                    'id': 1,           # Cột B
-                    'category': 2,     # Cột C
-                    'name': 3,         # Cột D
-                    'original_price': 4,  # Cột E
-                    'discount': 5,     # Cột F
-                    'price': 6,        # Cột G
-                    'sold': 7,         # Cột H
-                    'rating': 8,       # Cột I
-                    'description': 9,  # Cột J
-                    'images': 10,      # Cột K
-                    'shop_info': 11    # Cột L
-                }
-                
-                # Kiểm tra cột nào còn thiếu
+                # Kiểm tra cột nào còn thiếu (sử dụng cached dictionary)
                 missing_fields = []
-                for field_name, col_idx in required_columns.items():
+                for field_name, col_idx in REQUIRED_COLUMNS.items():
                     # Kiểm tra nếu cột chưa có dữ liệu
                     if col_idx >= len(row_data) or not row_data[col_idx].strip():
                         missing_fields.append(field_name)
@@ -173,17 +174,18 @@ class GoogleSheetHandler:
         try:
             # Mapping dữ liệu vào các cột:
             # A: Link (không update)
-            # B: ID
-            # C: Category
-            # D: Name
-            # E: Giá gốc
-            # F: Giảm giá
-            # G: Giá bán thực tế
-            # H: Lượt bán
-            # I: Điểm đánh giá
-            # J: Mô tả
-            # K: Link ảnh (ngăn cách bằng ;)
-            # L: Chi tiết shop (tên; điểm đánh giá; Món bán ra; Followers)
+            # B: Nền tảng
+            # C: ID
+            # D: Category
+            # E: Name
+            # F: Giá gốc
+            # G: Giảm giá
+            # H: Giá bán thực tế
+            # I: Lượt bán
+            # J: Điểm đánh giá
+            # K: Mô tả
+            # L: Link ảnh (ngăn cách bằng ;)
+            # M: Chi tiết shop (tên; điểm đánh giá; Món bán ra; Followers)
             
             # Lấy danh sách ảnh và nối lại bằng dấu ;
             images = product_data.get('images', [])
@@ -191,17 +193,18 @@ class GoogleSheetHandler:
             
             # Mapping field name -> column và value
             all_updates = {
-                'id': {'range': f'B{row}', 'values': [[product_data.get('id', '')]]},
-                'category': {'range': f'C{row}', 'values': [[product_data.get('category', '')]]},
-                'name': {'range': f'D{row}', 'values': [[product_data.get('name', '')]]},
-                'original_price': {'range': f'E{row}', 'values': [[product_data.get('original_price', '')]]},
-                'discount': {'range': f'F{row}', 'values': [[product_data.get('discount', '')]]},
-                'price': {'range': f'G{row}', 'values': [[product_data.get('price', '')]]},
-                'sold': {'range': f'H{row}', 'values': [[product_data.get('sold', '')]]},
-                'rating': {'range': f'I{row}', 'values': [[product_data.get('rating', '')]]},
-                'description': {'range': f'J{row}', 'values': [[product_data.get('description', '')]]},
-                'images': {'range': f'K{row}', 'values': [[images_str]]},
-                'shop_info': {'range': f'L{row}', 'values': [[product_data.get('shop_info', '')]]}
+                'platform': {'range': f'B{row}', 'values': [[product_data.get('platform', '')]]},
+                'id': {'range': f'C{row}', 'values': [[product_data.get('id', '')]]},
+                'category': {'range': f'D{row}', 'values': [[product_data.get('category', '')]]},
+                'name': {'range': f'E{row}', 'values': [[product_data.get('name', '')]]},
+                'original_price': {'range': f'F{row}', 'values': [[product_data.get('original_price', '')]]},
+                'discount': {'range': f'G{row}', 'values': [[product_data.get('discount', '')]]},
+                'price': {'range': f'H{row}', 'values': [[product_data.get('price', '')]]},
+                'sold': {'range': f'I{row}', 'values': [[product_data.get('sold', '')]]},
+                'rating': {'range': f'J{row}', 'values': [[product_data.get('rating', '')]]},
+                'description': {'range': f'K{row}', 'values': [[product_data.get('description', '')]]},
+                'images': {'range': f'L{row}', 'values': [[images_str]]},
+                'shop_info': {'range': f'M{row}', 'values': [[product_data.get('shop_info', '')]]}
             }
             
             # Nếu có danh sách missing_fields, chỉ update những cột đó
@@ -216,11 +219,84 @@ class GoogleSheetHandler:
             # Batch update để tối ưu
             if updates:
                 self.worksheet.batch_update(updates)
+                # Invalidate cache sau khi cập nhật
+                self._data_cache = None
                 logger.info(f"Đã cập nhật thành công dòng {row}")
             
         except Exception as e:
             logger.error(f"Lỗi khi cập nhật dòng {row}: {str(e)}")
             raise
+    
+    def _get_all_data_cached(self, force_refresh=False):
+        """
+        Lấy tất cả dữ liệu với cache để tránh gọi API nhiều lần
+        
+        Args:
+            force_refresh: Nếu True, bỏ qua cache và lấy dữ liệu mới
+            
+        Returns:
+            list: Tất cả dữ liệu từ sheet
+        """
+        # Cache trong 5 giây để tránh gọi API quá nhiều
+        cache_duration = 5
+        current_time = time.time()
+        
+        if force_refresh or self._data_cache is None or (current_time - self._cache_timestamp) > cache_duration:
+            self._data_cache = self.worksheet.get_all_values()
+            self._cache_timestamp = current_time
+        
+        return self._data_cache
+    
+    def get_next_row_with_missing_data(self, skip_rows=None):
+        """
+        Lấy hàng tiếp theo còn thiếu dữ liệu (xử lý từng hàng một)
+        
+        Args:
+            skip_rows: Set các dòng cần bỏ qua (đã xử lý trong session này)
+            
+        Returns:
+            dict: Thông tin hàng tiếp theo hoặc None nếu không còn
+        """
+        try:
+            if skip_rows is None:
+                skip_rows = set()
+            
+            # Lấy tất cả dữ liệu từ sheet (với cache)
+            all_data = self._get_all_data_cached()
+            
+            # Bỏ qua header (dòng 1)
+            for idx, row_data in enumerate(all_data[1:], start=2):
+                # Bỏ qua nếu đã xử lý trong session này
+                if idx in skip_rows:
+                    continue
+                
+                # Kiểm tra có link không (cột A)
+                if not row_data or not row_data[0].strip():
+                    continue
+                
+                link = row_data[0].strip()
+                
+                # Kiểm tra cột nào còn thiếu (sử dụng cached dictionary)
+                missing_fields = []
+                for field_name, col_idx in REQUIRED_COLUMNS.items():
+                    if col_idx >= len(row_data) or not row_data[col_idx].strip():
+                        missing_fields.append(field_name)
+                
+                # Nếu có cột thiếu, trả về hàng này
+                if missing_fields:
+                    logger.info(f"Tìm thấy dòng {idx} thiếu: {', '.join(missing_fields)}")
+                    return {
+                        'row': idx,
+                        'link': link,
+                        'missing_fields': missing_fields
+                    }
+            
+            # Không còn hàng nào thiếu dữ liệu
+            return None
+            
+        except Exception as e:
+            logger.error(f"Lỗi khi tìm hàng tiếp theo: {str(e)}")
+            return None
     
     def mark_as_processed(self, row, status='✓'):
         """
@@ -231,7 +307,7 @@ class GoogleSheetHandler:
             status: Ký tự đánh dấu
         """
         try:
-            self.worksheet.update_cell(row, 13, status)  # Cột M (13)
+            self.worksheet.update_cell(row, 14, status)  # Cột N (14) - sau khi thêm platform, status column chuyển sang N
             logger.info(f"Đã đánh dấu dòng {row} là đã xử lý")
         except Exception as e:
             logger.error(f"Lỗi khi đánh dấu dòng {row}: {str(e)}")

@@ -313,6 +313,7 @@ class EtsyScraper(BaseScraper):
             dict: Thông tin sản phẩm (11 fields)
         """
         product_data = {
+            'platform': 'Etsy',   # Nền tảng Etsy
             'id': 'no_data',
             'category': 'no_data',
             'name': 'no_data',
@@ -327,9 +328,6 @@ class EtsyScraper(BaseScraper):
         }
         
         try:
-            # Lấy overlay instance
-            overlay = get_overlay()
-            
             logger.info(f"🔍 Bắt đầu scrape: {url}")
             
             # Mở trang sản phẩm
@@ -337,9 +335,24 @@ class EtsyScraper(BaseScraper):
                 logger.error("Không thể mở trang")
                 return product_data
             
-            # Hiển thị overlay để tránh can thiệp
-            overlay.show(message="🤖 Đang scraping Etsy... Vui lòng không thao tác!", driver=self.driver)
-            logger.info("🔒 Đã khóa window")
+            # Hiển thị overlay (dùng chung instance)
+            try:
+                # Import các module cần thiết
+                from src.utils.screen_overlay import get_overlay
+                import time
+                
+                # Lấy overlay instance (dùng chung, không cần reset)
+                overlay = get_overlay()
+                
+                # Hiển thị overlay (tự động cập nhật nếu đã có)
+                overlay.show(message="🤖 Đang scraping Etsy... Vui lòng không thao tác!", driver=self.driver)
+                logger.info("🔒 Đã hiển thị overlay")
+                
+                # Đợi một chút để overlay hiển thị hoàn toàn
+                time.sleep(0.2)
+            except Exception as e:
+                logger.warning(f"⚠️ Không thể tạo overlay: {str(e)}")
+                # Vẫn tiếp tục ngay cả khi không tạo được overlay
             
             # Mô phỏng hành vi người dùng - ultra quick mode Etsy (2-3s)
             self.human.ultra_quick_action(mode='etsy')
