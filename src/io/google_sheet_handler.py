@@ -59,7 +59,15 @@ class GoogleSheetHandler:
             
             # Mở sheet và worksheet
             sheet = client.open(self.sheet_name)
-            self.worksheet = sheet.worksheet(self.worksheet_name)
+            
+            # Hỗ trợ cả tên worksheet và gid (worksheet ID)
+            if self.worksheet_name.startswith('gid='):
+                gid_str = self.worksheet_name.replace('gid=', '')
+                gid = int(gid_str)
+                self.worksheet = sheet.get_worksheet_by_id(gid)
+                logger.info(f"Đã kết nối đến worksheet với gid={gid}")
+            else:
+                self.worksheet = sheet.worksheet(self.worksheet_name)
             
             logger.info(f"Đã kết nối thành công đến Google Sheet: {self.sheet_name}")
             

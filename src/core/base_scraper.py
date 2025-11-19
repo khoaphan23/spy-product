@@ -12,11 +12,12 @@ logger = logging.getLogger('TikTokScraper')
 class BaseScraper(ABC):
     """Base class cho tất cả scraper với tích hợp cache tự động"""
     
-    def __init__(self, config: Dict[str, Any], cache_file: Optional[str] = 'output/cache.json'):
+    def __init__(self, config: Dict[str, Any], cache_file: Optional[str] = 'output/cache.json', shared_driver=None):
         self.config = config
         self.cache_handler = CacheHandler(cache_file)
-        self.driver = None
-        logger.info(f"Khởi tạo {self.__class__.__name__}")
+        self.driver = shared_driver  # Dùng shared driver nếu có
+        self.is_shared_driver = shared_driver is not None
+        logger.info(f"Khởi tạo {self.__class__.__name__}" + (" với shared driver" if self.is_shared_driver else ""))
     
     @abstractmethod
     def _setup_driver(self):

@@ -637,14 +637,25 @@ class HumanBehavior:
             self.check_and_close_popups()
             
             if mode == 'tiktok':
-                # TikTok: rất nhanh (1-1.5s)
-                self.random_delay(0.8, 1.2)
+                # TikTok: nhanh nhưng tự nhiên (2-3s)
+                self.random_delay(0.5, 0.8)
                 
-                # TikTok: scroll nhanh, ít hành động
-                if random.random() < 0.3:
-                    scroll_amount = random.randint(50, 100)
-                    self.driver.execute_script(f"window.scrollBy(0, {scroll_amount});")
-                    time.sleep(0.2)
+                # Scroll nhẹ để đọc
+                num_scrolls = random.randint(1, 2)
+                for _ in range(num_scrolls):
+                    scroll_amount = random.randint(80, 150)
+                    duration = random.uniform(0.7, 1.0)
+                    self.smooth_scroll(scroll_amount, duration=duration)
+                    time.sleep(random.uniform(0.3, 0.6))
+                
+                # Pause đọc
+                self.random_delay(0.5, 1.0)
+                
+                # Đôi khi scroll lên lại
+                if random.random() < 0.4:
+                    scroll_up = random.randint(50, 100)
+                    self.smooth_scroll(-scroll_up, duration=random.uniform(0.5, 0.8))
+                    time.sleep(0.3)
             else:
                 # Etsy: hành vi cẩn trọng hơn (3-5s)
                 logger.debug("🛡️ Etsy mode - hành vi cẩn trọng")

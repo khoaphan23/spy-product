@@ -1,11 +1,11 @@
 """
-Tab Overlay - THÔNG MINH v3: Chặn HOÀN TOÀN mọi tương tác + Tab Detection
+Tab Overlay - THÔNG MINH v4: Chặn HOÀN TOÀN mọi tương tác + Chrome Window Detection
 - Overlay tự động ẩn/hiện dựa trên:
-  + Chrome window có active không
-  + Tab đang scrape có visible không (dùng document.hidden)
-- Khi chuyển sang tab khác hoặc app khác → overlay tắt topmost (không che)
-- Khi quay lại tab đang scrape → overlay bật topmost lại (chặn tương tác)
-- Chặn TẤT CẢ click/keyboard vào Chrome tab đang scrape
+  + Chrome window có active không (KHÔNG check tab visibility để tránh nhấp nháy)
+- Khi chuyển sang app khác → overlay tắt topmost (không che)
+- Khi quay lại Chrome → overlay bật topmost lại (chặn tương tác)
+- GIỮ NGUYÊN overlay khi navigate giữa các trang (TikTok → Etsy)
+- Chặn TẤT CẢ click/keyboard vào Chrome khi đang scrape
 """
 import logging
 import threading
@@ -112,6 +112,41 @@ class ScreenOverlay:
             }
         except Exception as e:
             return None
+    
+    def _is_chrome_window_active(self):
+        """
+        Kiểm tra xem Chrome window có đang active không
+        KHÔNG kiểm tra tab visibility (để tránh nhấp nháy khi navigate)
+        """
+        if not HAS_WIN32 or not self.chrome_hwnd:
+            return False
+        
+        try:
+            # Kiểm tra Chrome window có đang active không
+            if not win32gui.IsWindow(self.chrome_hwnd):
+                # Window đã đóng → dừng monitor
+                if self.should_monitor:
+                    self.should_monitor = False
+                return False
+            
+            active_hwnd = win32gui.GetForegroundWindow()
+            
+            # Kiểm tra active window có phải Chrome không
+            if active_hwnd == self.chrome_hwnd:
+                return True
+            
+            # Kiểm tra nếu là tab khác trong cùng Chrome process
+            try:
+                _, active_pid = win32process.GetWindowThreadProcessId(active_hwnd)
+                if active_pid == self.chrome_process_id:
+                    return True
+            except:
+                pass
+            
+            return False
+            
+        except Exception:
+            return False
     
     def _is_scrape_tab_active(self):
         """
@@ -522,12 +557,12 @@ class ScreenOverlay:
         self.progress_bar.pack(pady=12)
         self.progress_bar.start(10)
         
-        # Hướng dẫn THÔNG MINH v3
+        # Hướng dẫn THÔNG MINH v4
         instruction_label = tk.Label(
             self.main_frame,
-            text="✅ Overlay TỰ ĐỘNG ẨN/HIỆN theo tab\n"
-                 "✅ Chuyển tab khác trong Chrome → Overlay ẩn\n"
-                 "✅ Quay lại tab này → Overlay hiện lại",
+            text="✅ Overlay GIỮ NGUYÊN khi scraping\n"
+                 "✅ Chuyển app khác → Overlay tắt topmost\n"
+                 "✅ Quay lại Chrome → Overlay hiện lại",
             font=("Arial", 10),
             bg='#1a1a1a',
             fg='#00cc00',
@@ -549,10 +584,10 @@ class ScreenOverlay:
     
     def _start_smart_monitor_v2(self):
         """
-        🔥 SMART MONITOR v3 - TAB DETECTION + topmost control
-        - Khi tab đang scrape visible: topmost ON → overlay phủ lên
-        - Khi chuyển tab khác hoặc app khác: topmost OFF → không che
-        - Dùng document.hidden để detect tab visibility
+        🔥 SMART MONITOR v4 - CHROME WINDOW DETECTION (không check tab visibility)
+        - Khi Chrome đang active: topmost ON → overlay phủ lên (GIỮ NGUYÊN khi navigate)
+        - Khi chuyển app khác: topmost OFF → không che
+        - KHÔNG kiểm tra tab visibility để tránh overlay nhấp nháy khi navigate
         """
         self.should_monitor = True
         
@@ -561,10 +596,12 @@ class ScreenOverlay:
             
             while self.is_active and self.should_monitor and self.root:
                 try:
-                    tab_is_active = self._is_scrape_tab_active()
+                    # ⚠️ THAY ĐỔI: Chỉ kiểm tra Chrome window có active không
+                    # KHÔNG kiểm tra tab visibility để tránh overlay nhấp nháy khi navigate
+                    chrome_is_active = self._is_chrome_window_active()
                     
-                    if tab_is_active:
-                        # Tab đang scrape visible → BẬT topmost (overlay phủ lên)
+                    if chrome_is_active:
+                        # Chrome đang active → BẬT topmost (overlay phủ lên)
                         if not self.is_topmost:
                             self.root.attributes('-topmost', True)
                             self.root.lift()
@@ -582,7 +619,7 @@ class ScreenOverlay:
                             self.root.geometry(f"{width}x{height}+{x}+{y}")
                     
                     else:
-                        # Tab KHÔNG visible (chuyển tab khác hoặc app khác) → TẮT topmost
+                        # Chrome KHÔNG active (chuyển app khác) → TẮT topmost
                         if self.is_topmost:
                             self.root.attributes('-topmost', False)
                             self.is_topmost = False
@@ -641,13 +678,14 @@ class ScreenOverlay:
             except Exception:
                 pass
         
-        # 4. Reset state (nhưng giữ lại root và UI elements)
+        # 4. Reset state (nhưng GIỮ LẠI root, UI elements VÀ browser_window_rect)
         self.is_active = False
-        self.chrome_hwnd = None
-        self.chrome_process_id = None
-        self.browser_window_rect = None
+        # ⚠️ GIỮ LẠI: chrome_hwnd, chrome_process_id, browser_window_rect để tái sử dụng
+        # self.chrome_hwnd = None  ← KHÔNG reset
+        # self.chrome_process_id = None  ← KHÔNG reset
+        # self.browser_window_rect = None  ← KHÔNG reset - GIỮ LẠI VỊ TRÍ!
         self.is_topmost = False
-        self.driver = None  # Reset driver reference
+        # self.driver = None  ← GIỮ LẠI driver reference
         
         # ⭐ QUAN TRỌNG: KHÔNG reset root, status_label, progress_label, progress_bar, main_frame
         # để có thể tái sử dụng

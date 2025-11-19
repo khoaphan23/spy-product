@@ -226,21 +226,103 @@ def clear_log_files(log_dir='logs'):
     except:
         pass
 
-def create_scraper(site_type: str, config: Dict[str, Any]):
+def create_shared_driver(config: Dict[str, Any]):
+    """
+    Tạo 1 driver chung cho TẤT CẢ scrapers
+    
+    Args:
+        config: Cấu hình scraper
+        
+    Returns:
+        WebDriver instance
+    """
+    import undetected_chromedriver as uc
+    from fake_useragent import UserAgent
+    import time
+    
+    max_retries = 3
+    retry_delay = 2
+    
+    for attempt in range(max_retries):
+        try:
+            if config.get('use_chrome_profile', False):
+                print("\n" + "=" * 60)
+                print("🚨 VUI LÒNG ĐÓNG TẤT CẢ CỬA SỔ CHROME!")
+                print("=" * 60)
+                print("⏳ Đợi 3 giây để bạn đóng Chrome...")
+                time.sleep(3)
+            
+            options = uc.ChromeOptions()
+            
+            # Headless mode
+            if config.get('headless', False):
+                options.add_argument('--headless=new')
+            
+            # Chrome profile
+            if config.get('use_chrome_profile', False):
+                user_data_dir = config.get('chrome_user_data_dir')
+                profile_dir = config.get('chrome_profile_directory', 'Default')
+                
+                if user_data_dir:
+                    options.add_argument(f'--user-data-dir={user_data_dir}')
+                    options.add_argument(f'--profile-directory={profile_dir}')
+            
+            # Anti-detect options
+            options.add_argument('--disable-blink-features=AutomationControlled')
+            options.add_argument('--disable-dev-shm-usage')
+            options.add_argument('--no-sandbox')
+            options.add_argument('--disable-gpu')
+            options.add_argument('--disable-notifications')
+            options.add_argument('--disable-popup-blocking')
+            options.add_argument('--start-maximized')
+            options.add_argument('--disable-extensions')
+            options.add_argument(f'user-agent={UserAgent().random}')
+            
+            # Khởi tạo driver
+            driver = uc.Chrome(options=options, use_subprocess=True)
+            
+            # Chờ driver ổn định
+            time.sleep(3)
+            
+            # Kiểm tra driver
+            window_handles = driver.window_handles
+            if not window_handles:
+                raise Exception("Không có window handle nào")
+            
+            driver.switch_to.window(window_handles[0])
+            _ = driver.current_url
+            
+            # Set timeout
+            driver.set_page_load_timeout(config.get('page_load_timeout', 30))
+            
+            return driver
+            
+        except Exception as e:
+            if attempt < max_retries - 1:
+                print(f"⚠️ Lỗi khởi tạo driver (lần {attempt + 1}/{max_retries}): {str(e)}")
+                time.sleep(retry_delay)
+                continue
+            else:
+                raise Exception(f"Không thể khởi tạo driver sau {max_retries} lần thử: {str(e)}")
+    
+    return None
+
+def create_scraper(site_type: str, config: Dict[str, Any], shared_driver=None):
     """
     Tạo scraper tương ứng với site type
     
     Args:
         site_type: Loại site ('tiktok', 'etsy', ...)
         config: Cấu hình scraper
+        shared_driver: Driver chung (nếu có)
         
     Returns:
         Scraper instance hoặc None nếu không hỗ trợ
     """
     if site_type == 'tiktok':
-        return TikTokShopScraper(config, cache_file=None)
+        return TikTokShopScraper(config, cache_file=None, shared_driver=shared_driver)
     elif site_type == 'etsy':
-        return EtsyScraper(config, cache_file=None)
+        return EtsyScraper(config, cache_file=None, shared_driver=shared_driver)
     else:
         return None
 
@@ -263,9 +345,48 @@ def process_row_by_row(sheet_handler, config, logger):
     processed_rows = set()  # Lưu các dòng đã xử lý trong session này
     row_count = 0
     
-    # Dictionary lưu scraper cho mỗi site type để tái sử dụng
+    # Tạo 1 driver chung cho TẤT CẢ scrapers
+    shared_driver = None
+    
+    # Dictionary lưu scraper cho mỗi site type để tái sử dụng trong suốt phiên
     scrapers = {}
-    active_scraper = None  # Lưu scraper đang hoạt động hiện tại
+
+    def get_or_create_scraper(site_type: str):
+        """
+        Lấy scraper đang tồn tại hoặc tạo mới nếu cần.
+        TẤT CẢ scrapers dùng CHUNG 1 driver.
+        """
+        nonlocal shared_driver
+        
+        # Nếu đã có scraper cho site_type này, return luôn
+        existing_scraper = scrapers.get(site_type)
+        if existing_scraper:
+            return existing_scraper
+        
+        # Tạo shared driver nếu chưa có (chỉ tạo 1 lần duy nhất)
+        if shared_driver is None:
+            try:
+                logger.info("🔧 Đang tạo trình duyệt chung...")
+                shared_driver = create_shared_driver(config)
+                if not shared_driver:
+                    logger.error("Không thể tạo shared driver")
+                    return None
+                    
+            except Exception as e:
+                logger.error(f"Lỗi tạo shared driver: {e}")
+                return None
+        
+        # Tạo scraper mới với shared driver
+        try:
+            new_scraper = create_scraper(site_type, config, shared_driver=shared_driver)
+            if not new_scraper:
+                return None
+            scrapers[site_type] = new_scraper
+            logger.info(f"✅ Đã tạo scraper {site_type} với driver chung")
+            return new_scraper
+        except Exception as create_err:
+            logger.error(f"Lỗi khởi tạo scraper {site_type}: {create_err}")
+            return None
     
     try:
         while True:
@@ -294,37 +415,21 @@ def process_row_by_row(sheet_handler, config, logger):
             
             logger.info(f"Xử lý hàng {row} [{platform_name}]: {url}")
             
-            # Nếu scraper trước đó khác loại với scraper hiện tại và scraper đó đang hoạt động, đóng nó lại
-            if active_scraper and active_scraper[0] != site_type:
-                try:
-                    active_scraper[1].close()
-                    active_scraper = None
-                except Exception as e:
-                    logger.error(f"Lỗi khi đóng scraper trước: {str(e)}")
+            scraper = get_or_create_scraper(site_type)
+            if not scraper:
+                logger.error(f"Không thể chuẩn bị scraper cho {site_type}")
+                processed_rows.add(row)
+                total_failed += 1
+                continue
             
-            # Khởi tạo scraper nếu chưa có hoặc đã đóng cho site type này
-            if site_type not in scrapers or active_scraper is None:
-                try:
-                    scrapers[site_type] = create_scraper(site_type, config)
-                    if not scrapers[site_type]:
-                        logger.error(f"Không hỗ trợ site type: {site_type}")
-                        processed_rows.add(row)
-                        total_failed += 1
-                        continue
-                    active_scraper = [site_type, scrapers[site_type]]
-                except Exception as e:
-                    logger.error(f"Lỗi khởi tạo scraper cho {site_type}: {str(e)}")
-                    processed_rows.add(row)
-                    total_failed += 1
-                    continue
-            else:
-                active_scraper = [site_type, scrapers[site_type]]
-            
-            scraper = scrapers[site_type]
+            # ✅ SHOW OVERLAY 1 LẦN DUY NHẤT (sau khi scraper navigate lần đầu)
+            # Overlay sẽ show TRONG scrape_product của sản phẩm đầu tiên
             
             # Crawl dữ liệu từ web (luôn crawl lại, không dùng cache)
+            # Pass missing_fields để chỉ scrape các field cần thiết
             try:
-                product_data = scraper.scrape_product(url)
+                logger.info(f"📋 Fields cần scrape: {missing_fields if missing_fields else 'TẤT CẢ'}")
+                product_data = scraper.scrape_product(url, fields_to_scrape=missing_fields)
                 
                 # Đảm bảo sản phẩm có platform
                 if product_data and not product_data.get('platform'):
@@ -348,13 +453,7 @@ def process_row_by_row(sheet_handler, config, logger):
                 try:
                     driver = scraper.driver
                     if driver:
-                        # Xóa overlay cũ trước khi đóng tab
-                        try:
-                            from src.utils.screen_overlay import reset_overlay
-                            reset_overlay()
-                            time.sleep(0.3)
-                        except:
-                            pass
+                        # KHÔNG reset overlay - giữ nguyên overlay đến cuối
                         
                         # Tối ưu: Đóng tab cũ và tạo tab mới hiệu quả hơn
                         current_handle = driver.current_window_handle
@@ -372,6 +471,17 @@ def process_row_by_row(sheet_handler, config, logger):
                         driver.close()
                         driver.switch_to.window(new_handle)
                         logger.info(f"Closed previous tab and opened new one")
+                        
+                        # ✅ Cập nhật driver reference cho overlay (KHÔNG show lại, chỉ update reference)
+                        try:
+                            from src.utils.screen_overlay import get_overlay
+                            overlay = get_overlay()
+                            if overlay and overlay.is_active:
+                                # Chỉ cập nhật driver reference, KHÔNG gọi show()
+                                overlay.driver = driver
+                                logger.debug("✅ Đã cập nhật driver reference cho overlay")
+                        except Exception as e:
+                            logger.debug(f"Không thể cập nhật overlay driver: {e}")
                 except Exception as e:
                     logger.warning(f"Lỗi khi đóng/mở tab: {str(e)}")
             
@@ -383,12 +493,40 @@ def process_row_by_row(sheet_handler, config, logger):
             processed_rows.add(row)
             
     finally:
-        # Đóng tất cả scrapers
+        # ✅ HIDE OVERLAY 1 LẦN DUY NHẤT ở cuối (sau khi xử lý HẾT sản phẩm)
+        try:
+            from src.utils.screen_overlay import get_overlay
+            overlay = get_overlay()
+            if overlay and overlay.is_active:
+                logger.info("🔒 Ẩn overlay sau khi hoàn thành tất cả sản phẩm...")
+                overlay.hide()
+                time.sleep(0.3)
+        except Exception as e:
+            logger.debug(f"Không thể ẩn overlay: {e}")
+        
+        # Cleanup scrapers
         for site_type, scraper in scrapers.items():
             try:
                 scraper.close()
             except Exception as e:
-                logger.error(f"Lỗi khi đóng scraper {site_type}: {str(e)}")
+                logger.error(f"Lỗi khi cleanup scraper {site_type}: {str(e)}")
+        
+        scrapers.clear()
+        
+        # Đóng shared driver (1 lần duy nhất)
+        if shared_driver:
+            try:
+                logger.info("🔧 Đóng trình duyệt chung...")
+                import warnings
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore")
+                    try:
+                        shared_driver.quit()
+                    except (OSError, Exception):
+                        pass
+                shared_driver = None
+            except Exception as e:
+                logger.error(f"Lỗi khi đóng shared driver: {str(e)}")
     
     return total_success, total_failed
 

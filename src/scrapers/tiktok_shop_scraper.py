@@ -11,7 +11,7 @@ import random
 import re
 import logging
 import warnings
-from typing import Dict, Any
+from typing import Dict, Any, List
 from fake_useragent import UserAgent
 import undetected_chromedriver as uc
 from selenium.webdriver.support.ui import WebDriverWait
@@ -32,9 +32,12 @@ logger = logging.getLogger('TikTokScraper')
 class TikTokShopScraper(BaseScraper):
     """Scraper cho TikTok Shop - Direct Mode"""
     
-    def __init__(self, config: Dict[str, Any], cache_file: Any = 'output/tiktok_cache.json'):
-        super().__init__(config, cache_file)
-        self._setup_driver()
+    def __init__(self, config: Dict[str, Any], cache_file: Any = 'output/tiktok_cache.json', shared_driver=None):
+        super().__init__(config, cache_file, shared_driver=shared_driver)
+        
+        # Chỉ setup driver mới nếu không có shared driver
+        if not self.is_shared_driver:
+            self._setup_driver()
         
         # Khởi tạo human behavior simulator
         self.human = HumanBehavior(self.driver)
@@ -311,12 +314,13 @@ class TikTokShopScraper(BaseScraper):
             logger.warning(f"⚠️ Lỗi khi parse shop info: {str(e)}")
             return ''
     
-    def scrape_product(self, url: str) -> Dict[str, Any]:
+    def scrape_product(self, url: str, fields_to_scrape: List[str] = None) -> Dict[str, Any]:
         """
         Scrape thông tin sản phẩm TikTok Shop
         
         Args:
             url: URL sản phẩm
+            fields_to_scrape: List các field cần scrape. Nếu None → scrape tất cả
             
         Returns:
             dict: Thông tin sản phẩm (12 fields)
@@ -342,182 +346,192 @@ class TikTokShopScraper(BaseScraper):
                 logger.error("Không thể mở trang")
                 return product_data
             
-            # Đảm bảo tạo overlay mới cho mỗi sản phẩm
-            overlay = None
+            # ✅ SHOW OVERLAY 1 LẦN (sau khi load trang → Chrome window đã có vị trí đúng)
             try:
-                # Import các module cần thiết
                 from src.utils.screen_overlay import get_overlay
-                
-                # Lấy overlay instance (dùng chung, không cần reset)
                 overlay = get_overlay()
-                
-                # Hiển thị overlay (tự động cập nhật nếu đã có)
-                overlay.show(message="🤖 Đang scraping TikTok Shop... Vui lòng không thao tác!", driver=self.driver)
-                
-                # Đợi một chút để overlay hiển thị hoàn toàn
-                time.sleep(0.3)
-                
+                if not overlay.is_active:
+                    # Chỉ show lần đầu (sau khi navigate → xác định đúng vị trí)
+                    overlay.show(message="🤖 Đang scraping... Vui lòng không thao tác!", driver=self.driver)
+                    logger.info("✅ Overlay đã hiển thị (xác định vị trí từ Chrome window)")
+                    time.sleep(0.3)
             except Exception:
-                # Vẫn tiếp tục ngay cả khi không tạo được overlay
                 pass
             
-            # Mô phỏng hành vi người dùng - ultra quick mode TikTok (1s)
+            # Mô phỏng hành vi người dùng - ultra quick mode TikTok (2-3s)
             self.human.ultra_quick_action(mode='tiktok')
             
-            # Product ID
+            # Helper: Check xem field có cần scrape không
+            def should_scrape(field_name: str) -> bool:
+                """Kiểm tra field có trong danh sách cần scrape không"""
+                if fields_to_scrape is None:
+                    return True  # Scrape tất cả nếu không chỉ định
+                return field_name in fields_to_scrape
+            
+            # Product ID (luôn scrape để identify)
             product_data['id'] = self._extract_product_id(url)
             
             # Category (dùng selector helper)
-            category_text = self.selector_helper.extract_field(
-                SiteType.TIKTOK, 
-                'category', 
-                default='no_data'
-            )
-            if category_text and category_text != 'no_data':
-                categories = [c.strip() for c in category_text.split('\n') if c.strip()]
-                if categories:
-                    product_data['category'] = ';'.join(categories)
-                else:
-                    product_data['category'] = 'no_data'
+            if should_scrape('category'):
+                category_text = self.selector_helper.extract_field(
+                    SiteType.TIKTOK, 
+                    'category', 
+                    default='no_data'
+                )
+                if category_text and category_text != 'no_data':
+                    categories = [c.strip() for c in category_text.split('\n') if c.strip()]
+                    if categories:
+                        product_data['category'] = ';'.join(categories)
+                    else:
+                        product_data['category'] = 'no_data'
             
             # Tên sản phẩm (sử dụng selector helper)
-            product_data['name'] = self.selector_helper.extract_field(
-                SiteType.TIKTOK, 
-                'name', 
-                default='no_data'
-            )
+            if should_scrape('name'):
+                product_data['name'] = self.selector_helper.extract_field(
+                    SiteType.TIKTOK, 
+                    'name', 
+                    default='no_data'
+                )
             
             # Giá gốc (dùng selector helper)
-            original_price_text = self.selector_helper.extract_field(
-                SiteType.TIKTOK, 
-                'original_price', 
-                default='no_data'
-            )
-            if original_price_text and original_price_text != 'no_data':
-                numbers = re.findall(r'\d+', original_price_text.replace('d', '').replace('dong', ''))
-                if numbers:
-                    product_data['original_price'] = '.'.join(numbers[:2]) if len(numbers) >= 2 else numbers[0]
-                else:
-                    product_data['original_price'] = 'no_data'
+            if should_scrape('original_price'):
+                original_price_text = self.selector_helper.extract_field(
+                    SiteType.TIKTOK, 
+                    'original_price', 
+                    default='no_data'
+                )
+                if original_price_text and original_price_text != 'no_data':
+                    numbers = re.findall(r'\d+', original_price_text.replace('d', '').replace('dong', ''))
+                    if numbers:
+                        product_data['original_price'] = '.'.join(numbers[:2]) if len(numbers) >= 2 else numbers[0]
+                    else:
+                        product_data['original_price'] = 'no_data'
             
             # Giảm giá (%) - dùng selector helper
-            discount_text = self.selector_helper.extract_field(
-                SiteType.TIKTOK, 
-                'discount', 
-                default='no_data'
-            )
-            if discount_text and discount_text != 'no_data':
-                discount_match = re.search(r'(\d+)%', discount_text)
-                if discount_match:
-                    product_data['discount'] = discount_match.group(1) + '%'
-                else:
-                    product_data['discount'] = 'no_data'
+            if should_scrape('discount'):
+                discount_text = self.selector_helper.extract_field(
+                    SiteType.TIKTOK, 
+                    'discount', 
+                    default='no_data'
+                )
+                if discount_text and discount_text != 'no_data':
+                    discount_match = re.search(r'(\d+)%', discount_text)
+                    if discount_match:
+                        product_data['discount'] = discount_match.group(1) + '%'
+                    else:
+                        product_data['discount'] = 'no_data'
             
             # Giá bán thực tế - dùng selector helper
-            price_text = self.selector_helper.extract_field(
-                SiteType.TIKTOK, 
-                'price', 
-                default='no_data'
-            )
-            if price_text and price_text != 'no_data':
-                # Parse price - bỏ ký hiệu ₫, d, dong và các ký tự không phải số
-                price_clean = price_text.replace('₫', '').replace('d', '').replace('dong', '').strip()
-                numbers = re.findall(r'\d+', price_clean)
-                if len(numbers) >= 2:
-                    product_data['price'] = '.'.join(numbers[:2])
-                elif len(numbers) == 1:
-                    product_data['price'] = numbers[0]
-                else:
-                    product_data['price'] = 'no_data'
+            if should_scrape('price'):
+                price_text = self.selector_helper.extract_field(
+                    SiteType.TIKTOK, 
+                    'price', 
+                    default='no_data'
+                )
+                if price_text and price_text != 'no_data':
+                    # Parse price - bỏ ký hiệu ₫, d, dong và các ký tự không phải số
+                    price_clean = price_text.replace('₫', '').replace('d', '').replace('dong', '').strip()
+                    numbers = re.findall(r'\d+', price_clean)
+                    if len(numbers) >= 2:
+                        product_data['price'] = '.'.join(numbers[:2])
+                    elif len(numbers) == 1:
+                        product_data['price'] = numbers[0]
+                    else:
+                        product_data['price'] = 'no_data'
             
             # Rating - dùng selector helper với logic kiểm tra
-            rating_text = self.selector_helper.extract_field(
-                SiteType.TIKTOK, 
-                'rating', 
-                default='no_data'
-            )
-            if rating_text and rating_text != 'no_data':
-                # Parse rating - loại bỏ khoảng trắng và kiểm tra format số
-                rating_text = rating_text.strip()
-                # Pattern: 4.6, 4.5, 5.0, etc.
-                if re.match(r'^\d+\.\d+$', rating_text):
-                    rating_value = float(rating_text)
-                    if 0 <= rating_value <= 5:
-                        product_data['rating'] = rating_text
+            if should_scrape('rating'):
+                rating_text = self.selector_helper.extract_field(
+                    SiteType.TIKTOK, 
+                    'rating', 
+                    default='no_data'
+                )
+                if rating_text and rating_text != 'no_data':
+                    # Parse rating - loại bỏ khoảng trắng và kiểm tra format số
+                    rating_text = rating_text.strip()
+                    # Pattern: 4.6, 4.5, 5.0, etc.
+                    if re.match(r'^\d+\.\d+$', rating_text):
+                        rating_value = float(rating_text)
+                        if 0 <= rating_value <= 5:
+                            product_data['rating'] = rating_text
+                        else:
+                            product_data['rating'] = 'no_data'
                     else:
                         product_data['rating'] = 'no_data'
-                else:
-                    product_data['rating'] = 'no_data'
             
             # Lượt bán - dùng selector helper
-            sold_text = self.selector_helper.extract_field(
-                SiteType.TIKTOK, 
-                'sold', 
-                default='no_data'
-            )
-            if sold_text and sold_text != 'no_data':
-                # Parse lượt bán - tìm số có thể có dấu chấm/phẩy và đơn vị K/M
-                # Pattern: 35.9K, 35,9K, 1.2M, 123K, etc.
-                sold_match = re.search(r'(\d+(?:[.,]\d+)?[kKmM]?)', sold_text)
-                if sold_match:
-                    product_data['sold'] = sold_match.group(1)
-                else:
-                    product_data['sold'] = 'no_data'
+            if should_scrape('sold'):
+                sold_text = self.selector_helper.extract_field(
+                    SiteType.TIKTOK, 
+                    'sold', 
+                    default='no_data'
+                )
+                if sold_text and sold_text != 'no_data':
+                    # Parse lượt bán - tìm số có thể có dấu chấm/phẩy và đơn vị K/M
+                    # Pattern: 35.9K, 35,9K, 1.2M, 123K, etc.
+                    sold_match = re.search(r'(\d+(?:[.,]\d+)?[kKmM]?)', sold_text)
+                    if sold_match:
+                        product_data['sold'] = sold_match.group(1)
+                    else:
+                        product_data['sold'] = 'no_data'
             
             # Shop info - dùng selector từ config
-            shop_info_text = self.selector_helper.extract_field(
-                SiteType.TIKTOK,
-                'shop_info',
-                default='no_data'
-            )
-            
-            if shop_info_text and shop_info_text != 'no_data':
-                # Parse shop info từ text (logic custom)
-                parsed_shop_info = self._parse_shop_info(shop_info_text)
-                if parsed_shop_info:
-                    product_data['shop_info'] = parsed_shop_info
+            if should_scrape('shop_info'):
+                shop_info_text = self.selector_helper.extract_field(
+                    SiteType.TIKTOK,
+                    'shop_info',
+                    default='no_data'
+                )
+                
+                if shop_info_text and shop_info_text != 'no_data':
+                    # Parse shop info từ text (logic custom)
+                    parsed_shop_info = self._parse_shop_info(shop_info_text)
+                    if parsed_shop_info:
+                        product_data['shop_info'] = parsed_shop_info
+                    else:
+                        product_data['shop_info'] = 'no_data'
                 else:
                     product_data['shop_info'] = 'no_data'
-            else:
-                product_data['shop_info'] = 'no_data'
             
             # Mô tả - dùng selector helper
-            self.driver.execute_script("window.scrollTo(0, document.body.scrollHeight * 0.6);")
-            time.sleep(0.3)
-            
-            description = self.selector_helper.extract_field(
-                SiteType.TIKTOK, 
-                'description', 
-                default='no_data'
-            )
-            if description and description != 'no_data':
-                # Lọc mô tả sạch hơn
-                for marker in ['Mô tả sản phẩm', 'Product description']:
-                    if marker in description:
-                        parts = description.split(marker, 1)
-                        if len(parts) > 1:
-                            clean_desc = parts[1].strip()
-                            if clean_desc.endswith('Video'):
-                                clean_desc = clean_desc[:-5].strip()
-                            if len(clean_desc) > 30:
-                                description = clean_desc
-                                break
+            if should_scrape('description'):
+                self.driver.execute_script("window.scrollTo(0, document.body.scrollHeight * 0.6);")
+                time.sleep(0.3)
                 
-                product_data['description'] = description
+                description = self.selector_helper.extract_field(
+                    SiteType.TIKTOK, 
+                    'description', 
+                    default='no_data'
+                )
+                if description and description != 'no_data':
+                    # Lọc mô tả sạch hơn
+                    for marker in ['Mô tả sản phẩm', 'Product description']:
+                        if marker in description:
+                            parts = description.split(marker, 1)
+                            if len(parts) > 1:
+                                clean_desc = parts[1].strip()
+                                if clean_desc.endswith('Video'):
+                                    clean_desc = clean_desc[:-5].strip()
+                                if len(clean_desc) > 30:
+                                    description = clean_desc
+                                    break
+                    
+                    product_data['description'] = description
             
             # Ảnh - dùng selector helper với extract_images
-            self.driver.execute_script("window.scrollTo(0, 0);")
-            time.sleep(0.2)
-            
-            images_list = self.selector_helper.extract_images(
-                SiteType.TIKTOK,
-                filter_func=lambda src: src and ('ibyteimg.com' in src or 'tiktok' in src.lower())
-            )
-            
-            if images_list:
-                product_data['images'] = images_list
-            else:
-                product_data['images'] = 'no_data'
+            if should_scrape('images'):
+                self.driver.execute_script("window.scrollTo(0, 0);")
+                time.sleep(0.2)
+                
+                images_list = self.selector_helper.extract_images(
+                    SiteType.TIKTOK,
+                    filter_func=lambda src: src and ('ibyteimg.com' in src or 'tiktok' in src.lower())
+                )
+                
+                if images_list:
+                    product_data['images'] = images_list
+                else:
+                    product_data['images'] = 'no_data'
             
             # ⭐ DEBUG: Kiểm tra xem có bao nhiêu field bị "no_data"
             no_data_fields = [k for k, v in product_data.items() if v == 'no_data' or (isinstance(v, list) and not v)]
@@ -549,31 +563,23 @@ class TikTokShopScraper(BaseScraper):
             actual_delay = delay + random.uniform(0, 0.5)
             time.sleep(actual_delay)
             
-            # Ẩn overlay sau khi scrape xong - LƯÐ Ý: KHÔNG dùng overlay.hide() ở đây
-            # Việc ẩn overlay sẽ được thực hiện ở main.py trước khi đóng tab
+            # KHÔNG ẩn overlay ở đây - giữ overlay liên tục cho đến khi close()
             
         except Exception as e:
             logger.error(f"❌ Lỗi khi scrape {url}: {str(e)}")
-            # Trong trường hợp có lỗi, vẫn cần ẩn overlay
-            try:
-                if 'overlay' in locals() and overlay:
-                    overlay.hide()
-            except:
-                pass
         
         return product_data
     
     def close(self):
-        """Đóng browser"""
-        # ⭐ Ẩn overlay TRƯỚC KHI đóng browser
-        try:
-            from src.utils.screen_overlay import get_overlay
-            overlay = get_overlay()
-            if overlay and overlay.is_active:
-                overlay.hide()
-        except Exception:
-            pass
+        """Đóng browser - không đóng shared driver"""
+        # KHÔNG ẩn overlay ở đây - overlay sẽ được hide ở main.py sau khi xử lý HẾT sản phẩm
         
+        # Nếu là shared driver, KHÔNG đóng (sẽ được đóng ở main.py)
+        if self.is_shared_driver:
+            logger.info("✅ Cleanup TikTok scraper (giữ shared driver)")
+            return
+        
+        # Chỉ đóng driver riêng
         try:
             if hasattr(self, 'driver') and self.driver:
                 import warnings

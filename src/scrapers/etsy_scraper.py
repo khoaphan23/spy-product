@@ -11,7 +11,7 @@ import random
 import re
 import logging
 import warnings
-from typing import Dict, Any
+from typing import Dict, Any, List
 from fake_useragent import UserAgent
 import undetected_chromedriver as uc
 
@@ -29,9 +29,12 @@ logger = logging.getLogger('EtsyScraper')
 class EtsyScraper(BaseScraper):
     """Scraper cho Etsy - Direct Mode"""
     
-    def __init__(self, config: Dict[str, Any], cache_file: Any = 'output/etsy_cache.json'):
-        super().__init__(config, cache_file)
-        self._setup_driver()
+    def __init__(self, config: Dict[str, Any], cache_file: Any = 'output/etsy_cache.json', shared_driver=None):
+        super().__init__(config, cache_file, shared_driver=shared_driver)
+        
+        # Chỉ setup driver mới nếu không có shared driver
+        if not self.is_shared_driver:
+            self._setup_driver()
         
         # Khởi tạo human behavior simulator
         self.human = HumanBehavior(self.driver)
@@ -39,7 +42,7 @@ class EtsyScraper(BaseScraper):
         # Khởi tạo selector helper (timeout 3s cho Etsy - cần cao hơn để tránh anti-bot)
         self.selector_helper = SelectorHelper(self.driver, timeout=3)
         
-        logger.info("✅ Đã khởi tạo Etsy Scraper - Direct Mode")
+        logger.info("✅ Đã khởi tạo Etsy Scraper - Direct Mode" + (" với shared driver" if self.is_shared_driver else ""))
     
     def _setup_driver(self):
         """Thiết lập Chrome driver với anti-detect và retry logic"""
@@ -302,12 +305,13 @@ class EtsyScraper(BaseScraper):
             logger.debug(traceback.format_exc())
             return ''
     
-    def scrape_product(self, url: str) -> Dict[str, Any]:
+    def scrape_product(self, url: str, fields_to_scrape: List[str] = None) -> Dict[str, Any]:
         """
         Scrape thông tin sản phẩm Etsy
         
         Args:
             url: URL sản phẩm
+            fields_to_scrape: List các field cần scrape. Nếu None → scrape tất cả
             
         Returns:
             dict: Thông tin sản phẩm (11 fields)
@@ -335,75 +339,78 @@ class EtsyScraper(BaseScraper):
                 logger.error("Không thể mở trang")
                 return product_data
             
-            # Hiển thị overlay (dùng chung instance)
+            # ✅ SHOW OVERLAY 1 LẦN (sau khi load trang → Chrome window đã có vị trí đúng)
             try:
-                # Import các module cần thiết
                 from src.utils.screen_overlay import get_overlay
-                import time
-                
-                # Lấy overlay instance (dùng chung, không cần reset)
                 overlay = get_overlay()
-                
-                # Hiển thị overlay (tự động cập nhật nếu đã có)
-                overlay.show(message="🤖 Đang scraping Etsy... Vui lòng không thao tác!", driver=self.driver)
-                logger.info("🔒 Đã hiển thị overlay")
-                
-                # Đợi một chút để overlay hiển thị hoàn toàn
-                time.sleep(0.2)
-            except Exception as e:
-                logger.warning(f"⚠️ Không thể tạo overlay: {str(e)}")
-                # Vẫn tiếp tục ngay cả khi không tạo được overlay
+                if not overlay.is_active:
+                    # Chỉ show lần đầu (sau khi navigate → xác định đúng vị trí)
+                    overlay.show(message="🤖 Đang scraping... Vui lòng không thao tác!", driver=self.driver)
+                    logger.info("✅ Overlay đã hiển thị (xác định vị trí từ Chrome window)")
+                    time.sleep(0.2)
+            except Exception:
+                pass
             
-            # Mô phỏng hành vi người dùng - ultra quick mode Etsy (2-3s)
+            # Mô phỏng hành vi người dùng - ultra quick mode Etsy (3-5s)
             self.human.ultra_quick_action(mode='etsy')
             
-            # Product ID
+            # Helper: Check xem field có cần scrape không
+            def should_scrape(field_name: str) -> bool:
+                """Kiểm tra field có trong danh sách cần scrape không"""
+                if fields_to_scrape is None:
+                    return True  # Scrape tất cả nếu không chỉ định
+                return field_name in fields_to_scrape
+            
+            # Product ID (luôn scrape để identify)
             product_data['id'] = self._extract_product_id(url)
             
             # Category - Parse từ breadcrumb container
-            category_text = self.selector_helper.extract_field(
-                SiteType.ETSY, 
-                'category', 
-                default='no_data'
-            )
-            if category_text and category_text != 'no_data':
-                # Parse breadcrumb text (split by newline, remove empty/separator)
-                breadcrumbs = category_text.split('\n')
-                breadcrumbs = [b.strip() for b in breadcrumbs if b.strip() and b.strip() != '>']
-                if breadcrumbs:
-                    product_data['category'] = ';'.join(breadcrumbs)
-                    logger.info(f"✓ Category: {product_data['category']}")
-                else:
-                    product_data['category'] = 'no_data'
-                    
-            if product_data['category'] == 'no_data':
-                logger.warning("⚠️ Không tìm thấy category")
+            if should_scrape('category'):
+                category_text = self.selector_helper.extract_field(
+                    SiteType.ETSY, 
+                    'category', 
+                    default='no_data'
+                )
+                if category_text and category_text != 'no_data':
+                    # Parse breadcrumb text (split by newline, remove empty/separator)
+                    breadcrumbs = category_text.split('\n')
+                    breadcrumbs = [b.strip() for b in breadcrumbs if b.strip() and b.strip() != '>']
+                    if breadcrumbs:
+                        product_data['category'] = ';'.join(breadcrumbs)
+                        logger.info(f"✓ Category: {product_data['category']}")
+                    else:
+                        product_data['category'] = 'no_data'
+                        
+                if product_data['category'] == 'no_data':
+                    logger.warning("⚠️ Không tìm thấy category")
             
             # Tên sản phẩm (sử dụng selector helper)
-            product_data['name'] = self.selector_helper.extract_field(
-                SiteType.ETSY, 
-                'name', 
-                default='no_data'
-            )
-            if product_data['name'] and product_data['name'] != 'no_data':
-                logger.info(f"✓ Tên: {product_data['name'][:50]}...")
+            if should_scrape('name'):
+                product_data['name'] = self.selector_helper.extract_field(
+                    SiteType.ETSY, 
+                    'name', 
+                    default='no_data'
+                )
+                if product_data['name'] and product_data['name'] != 'no_data':
+                    logger.info(f"✓ Tên: {product_data['name'][:50]}...")
             
             # Giá gốc (dùng selector helper)
-            original_price_text = self.selector_helper.extract_field(
-                SiteType.ETSY, 
-                'original_price', 
-                default='no_data'
-            )
-            if original_price_text and original_price_text != 'no_data':
-                # Xử lý giá: bỏ ₫, $, €, £ và format lại
-                price_clean = original_price_text.replace('₫', '').replace('$', '').replace('€', '').replace('£', '').replace(',', '').strip()
-                numbers = re.findall(r'\d+', price_clean)
-                if numbers:
-                    price_num = int(''.join(numbers))
-                    product_data['original_price'] = f"{price_num:,}"
-                    logger.info(f"✓ Giá gốc: {product_data['original_price']}")
-                else:
-                    product_data['original_price'] = 'no_data'
+            if should_scrape('original_price'):
+                original_price_text = self.selector_helper.extract_field(
+                    SiteType.ETSY, 
+                    'original_price', 
+                    default='no_data'
+                )
+                if original_price_text and original_price_text != 'no_data':
+                    # Xử lý giá: bỏ ₫, $, €, £ và format lại
+                    price_clean = original_price_text.replace('₫', '').replace('$', '').replace('€', '').replace('£', '').replace(',', '').strip()
+                    numbers = re.findall(r'\d+', price_clean)
+                    if numbers:
+                        price_num = int(''.join(numbers))
+                        product_data['original_price'] = f"{price_num:,}"
+                        logger.info(f"✓ Giá gốc: {product_data['original_price']}")
+                    else:
+                        product_data['original_price'] = 'no_data'
             
             if product_data['original_price'] == 'no_data':
                 logger.warning("⚠️ Không tìm thấy giá gốc")
@@ -588,14 +595,15 @@ class EtsyScraper(BaseScraper):
         return product_data
     
     def close(self):
-        """Đóng browser"""
-        # ⭐ Ẩn overlay TRƯỚC KHI đóng browser
-        try:
-            overlay.hide()
-            logger.info("🔓 Đã ẩn overlay")
-        except Exception as e:
-            logger.debug(f"Lỗi khi ẩn overlay: {e}")
+        """Đóng browser - không đóng shared driver"""
+        # KHÔNG ẩn overlay ở đây - overlay sẽ được hide ở main.py sau khi xử lý HẾT sản phẩm
         
+        # Nếu là shared driver, KHÔNG đóng (sẽ được đóng ở main.py)
+        if self.is_shared_driver:
+            logger.info("✅ Cleanup Etsy scraper (giữ shared driver)")
+            return
+        
+        # Chỉ đóng driver riêng
         try:
             if hasattr(self, 'driver') and self.driver:
                 import warnings
