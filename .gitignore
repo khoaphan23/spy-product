@@ -4,11 +4,6 @@
 
 # ============ QUAN TRỌNG - BẢO MẬT ============
 # Google Credentials - KHÔNG BAO GIỜ COMMIT
-credentials.json
-**/credentials.json
-*.json.key
-service-account*.json
-
 # Environment variables
 .env
 .env.local
@@ -23,12 +18,10 @@ output/
 
 # Cache files - TikTok & Etsy
 *.cache
-*_cache.json
-tiktok_cache.json
-etsy_cache.json
+
 
 # Backup files
-*_backup_*.json
+
 backup/
 
 # ============ LOGS ============
